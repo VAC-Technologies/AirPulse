@@ -10,8 +10,8 @@
 
 **AirPulse** is a Data Engineering and MLOps platform designed to collect air quality and meteorological data for selected areas of Bengaluru, process it through a structured multi-layer data pipeline, and forecast particulate matter ($PM_{2.5}$) pollution levels using machine learning.
 
-> **Current Project Status (Milestone 2 — Automated Data Ingestion):**
-> Milestones 0, 1, and 2 are implemented: FastAPI `/health`, OpenAQ v3 & Open-Meteo clients, centralized Bengaluru target zones, raw Bronze storage (`data/bronze/`), incremental OpenAQ time-window ingestion with overlap deduplication, retries/backoff, and a configurable 15-minute local scheduler (`scripts/run_ingestion.py`). Silver/Gold transformations, PostgreSQL storage, ML training, drift monitoring, and the Streamlit dashboard remain planned for future milestones.
+> **Current Project Status (Milestone 3 — Medallion Data Architecture & Database):**
+> Milestones 0, 1, 2, and 3 are implemented: FastAPI `/health`, OpenAQ v3 & Open-Meteo API clients, automated 15-minute Bronze ingestion, and the Bronze → Silver → Gold Medallion pipeline backed by SQLAlchemy and Alembic (`PostgreSQL` for production, `SQLite` for local development/tests). ML training, MLflow tracking, drift monitoring, and the Streamlit dashboard remain planned for future milestones.
 
 ### Target Bengaluru Zones
 
@@ -58,13 +58,14 @@ AirPulse aims to deliver an end-to-end, reproducible data engineering and MLOps 
 
 ## 4. Technology Stack
 
-### Current Foundation (Milestones 0 & 1)
+### Current Foundation (Milestones 0–3)
 
 - **Language:** Python 3.10+
 - **Backend Framework:** FastAPI
 - **ASGI Server:** Uvicorn (`uvicorn[standard]`)
 - **HTTP Client:** HTTPX
 - **Data Validation & Schemas:** Pydantic (included with FastAPI)
+- **Database & Migrations:** SQLAlchemy 2.0, Alembic, `psycopg[binary]` (PostgreSQL + SQLite)
 - **Timezone Data:** `tzdata` (IANA `Asia/Kolkata` support across platforms)
 - **Configuration:** `python-dotenv` (environment variables)
 - **Testing:** Pytest & HTTPX (`fastapi.testclient.TestClient`, `httpx.MockTransport`)
@@ -73,8 +74,6 @@ AirPulse aims to deliver an end-to-end, reproducible data engineering and MLOps 
 ### Planned Future Stack (Upcoming Milestones)
 
 - **Data Processing & ML:** Pandas, Scikit-learn
-- **Workflow Orchestration:** Prefect
-- **Database:** PostgreSQL
 - **Experiment Tracking:** MLflow
 - **Monitoring & Drift Detection:** Evidently
 - **Frontend Dashboard:** Streamlit
@@ -151,40 +150,59 @@ AirPulse/
 │   │   │   ├── retry.py                         # Exponential backoff retries & secret redaction
 │   │   │   ├── scheduler.py                     # Overlap-safe 15-minute local ingestion scheduler
 │   │   │   └── schemas.py                       # Normalized schemas & M2 execution summaries
-│   │   ├── database/                            # Database models and session setup (future milestones)
-│   │   ├── pipelines/                           # Bronze/Silver/Gold ETL pipelines (future milestones)
+│   │   ├── database/
+│   │   │   ├── __init__.py
+│   │   │   ├── connection.py                    # SQLAlchemy engine, URL normalization & session scope
+│   │   │   ├── models.py                        # Silver, Gold & Medallion audit ORM tables
+│   │   │   ├── repositories.py                  # Dialect-aware idempotent upserts (SQLite/PostgreSQL)
+│   │   │   └── migrations/                      # Alembic migration scripts & environment
+│   │   ├── medallion/
+│   │   │   ├── __init__.py
+│   │   │   ├── bronze_reader.py                 # Immutable Bronze JSON envelope reader
+│   │   │   ├── gold_aggregator.py               # Hourly AQ, weather & daily zone summary builder
+│   │   │   ├── pipeline.py                      # End-to-end Bronze -> Silver -> Gold orchestrator
+│   │   │   ├── silver_processor.py              # Bronze -> Silver transformer & rejected quarantine
+│   │   │   └── validation.py                    # Parameter/unit normalization, UTC conversion & bounds
+│   │   ├── pipelines/                           # Legacy placeholder package
 │   │   ├── models/                              # ML model training & inference (future milestones)
 │   │   └── monitoring/                          # Data drift & model monitoring (future milestones)
 │   │
 │   └── tests/
 │       ├── __init__.py
+│       ├── test_bronze_reader.py                # Bronze discovery, ordering & malformed JSON tests
 │       ├── test_bronze_storage.py               # Bronze storage layout, atomic writes & dedup tests
 │       ├── test_coverage.py                     # Haversine & coverage audit tests
+│       ├── test_database.py                     # DB URL normalization, Alembic & constraint tests
+│       ├── test_gold_aggregator.py              # Gold separation, missing-only & idempotency tests
 │       ├── test_health.py                       # M0 backend import and /health tests
+│       ├── test_medallion_pipeline.py           # End-to-end M3 pipeline & CLI tests
 │       ├── test_openaq_client.py                # Mocked OpenAQ v3 client tests
 │       ├── test_openmeteo_air_quality_client.py # Mocked Open-Meteo air-quality client tests
 │       ├── test_openmeteo_weather_client.py     # Mocked Open-Meteo weather client tests
 │       ├── test_retry_and_orchestrator.py       # Retry, incremental OpenAQ & orchestration tests
 │       ├── test_scheduler_and_cli.py            # Scheduler interval, overlap, shutdown & CLI tests
+│       ├── test_silver_processor.py             # Silver normalization, provenance & rejection tests
 │       └── test_zones.py                        # Bengaluru zone configuration tests
 │
 ├── frontend/                # Streamlit UI (future milestones)
 ├── data/
 │   ├── bronze/              # Raw ingested JSON batches partitioned by source/YYYY/MM/DD (ignored by Git)
-│   ├── silver/              # Cleaned and validated data (future milestones, ignored by Git)
-│   └── gold/                # Feature-engineered datasets (future milestones, ignored by Git)
+│   ├── silver/              # Local folder retained (Silver records stored in DB, ignored by Git)
+│   └── gold/                # Local folder retained (Gold aggregates stored in DB, ignored by Git)
 ├── docs/                    # Project documentation and architecture notes
 ├── scripts/
 │   ├── run_ingestion.py     # M2 CLI runner (single cycle or scheduled Bronze ingestion)
+│   ├── run_medallion.py     # M3 CLI runner (Bronze -> Silver -> Gold Medallion pipeline)
 │   └── test_data_sources.py # Manual M1 API connectivity verification script
 ├── models/                  # Saved model artifacts (ignored by Git)
 ├── docker/                  # Dockerfiles and compose configs (future milestones)
 │
+├── alembic.ini              # Alembic migration configuration
 ├── .env.example             # Sample environment variable configuration
 ├── .gitignore               # Git exclusion rules
 ├── LICENSE                  # MIT License
 ├── README.md                # Project documentation
-└── requirements.txt         # Minimal M0 + M1 Python dependencies
+└── requirements.txt         # Project Python dependencies
 ```
 
 ---
@@ -430,14 +448,67 @@ python scripts/run_ingestion.py --schedule --interval-minutes 15
 
 ---
 
-## 12. Planned Development Milestones
+## 12. Medallion Data Architecture & Database (Milestone 3)
+
+Milestone 3 implements the **Bronze → Silver → Gold** pipeline backed by SQLAlchemy and Alembic (`backend/app/database/`, `backend/app/medallion/`).
+
+### 12.1 Layer Responsibilities
+
+- **Bronze (`data/bronze/`):** Immutable raw JSON envelopes produced by M2 (`run_id`, `source`, `zone_id`, `ingestion_timestamp`, `request_metadata`, `raw_response`). Never modified during M3 processing.
+- **Silver (`silver_measurements`, `silver_rejected_records`):**
+  - Reads Bronze envelopes chronologically (excluding `_state/` and `.tmp_*` files) and handles malformed JSON files safely.
+  - Standardizes parameter names (e.g., `pm25` → `pm2_5`, `no2` → `nitrogen_dioxide`) and units (`µg/m³`/`μg/m³` → `ug/m3`, `°C` → `degC`), converts timestamps to UTC (`observed_at_utc`) while keeping `original_timestamp` and `ingestion_timestamp_utc`, and preserves full station/sensor/file provenance.
+  - Preserves `ground_observation` (`openaq`) and `model_forecast` (`openmeteo_*`) strictly separate, preserves `null` measurements explicitly (`is_missing=True`, never imputed), and quarantines invalid rows in `silver_rejected_records` idempotently.
+  - Uses deterministic `record_key` upserts: identical duplicate deliveries are ignored; revised Open-Meteo forecasts update when a newer `ingestion_timestamp_utc` arrives, and ground observations update only when a newer ingestion provides a corrected value, unit, or missingness state.
+- **Gold (`gold_hourly_air_quality`, `gold_hourly_weather`, `gold_zone_summaries`):**
+  - Computes hourly air-quality averages/min/max/counts, hourly weather aggregates, and daily zone summaries.
+  - Groups strictly by `(zone_id, hour/date, parameter, unit, source, source_type)` so incompatible units or ground vs. model values are never mixed. Missing-only periods retain `avg_value=None` (`data_quality_flag="missing_only"`), and `expected_count` / `completeness_ratio` are left `None` when sampling cadence cannot be established (e.g., OpenAQ ground stations).
+- **Audit (`medallion_runs`):** Records every run's status, file counts, Silver insert/update/skip/reject counts, and Gold upsert counts.
+
+### 12.2 Database Configuration & Alembic Migrations
+
+Configure `DATABASE_URL` in `.env`:
+- Local SQLite default: `DATABASE_URL=sqlite:///./airpulse.db`
+- PostgreSQL production format: `DATABASE_URL=postgresql+psycopg://username:password@localhost:5432/airpulse` (`postgresql://` and `postgres://` URLs are automatically normalized to `postgresql+psycopg://`).
+
+Apply schema migrations using Alembic:
+
+```powershell
+alembic upgrade head
+```
+
+### 12.3 Running the Medallion Pipeline
+
+Run full Bronze → Silver → Gold processing (with `--init-db` for first-time local SQLite use if Alembic has not been run yet):
+
+```powershell
+python scripts/run_medallion.py --init-db
+```
+
+Process only a specific source or skip a stage:
+
+```powershell
+python scripts/run_medallion.py --source openmeteo_weather
+python scripts/run_medallion.py --skip-silver
+```
+
+The Medallion pipeline never starts automatically when importing FastAPI (`backend.app.main`).
+
+### 12.4 Known M3 Limitations
+
+- Gold aggregations currently recompute from Silver rows matching the selected source filter; incremental window-only Gold partitioning can be added in later milestones if dataset volume grows large.
+- Local automated tests run against isolated SQLite databases (`tmp_path`); live PostgreSQL connectivity was not executed in CI/local tests unless a PostgreSQL instance is configured in `DATABASE_URL`.
+
+---
+
+## 13. Planned Development Milestones
 
 | Milestone | Scope | Status |
 | :--- | :--- | :--- |
 | **M0** | Project foundation, folder structure, FastAPI `/health`, config, tests, and Git setup | Completed |
 | **M1** | OpenAQ v3 & Open-Meteo API clients, Bengaluru zones, schemas, coverage audit, and mocked tests | Completed |
 | **M2** | Automated Bronze ingestion, incremental OpenAQ overlap/dedup, retries, and 15-minute scheduler | Completed |
-| **M3** | Data cleaning, validation, Silver/Gold pipelines, and PostgreSQL integration | Planned |
+| **M3** | Medallion Bronze → Silver → Gold pipeline, SQLAlchemy models, and Alembic migrations | Completed |
 | **M4** | Baseline & tuned $PM_{2.5}$ forecasting models with MLflow tracking | Planned |
 | **M5** | Drift detection, performance monitoring, and controlled retraining | Planned |
 | **M6** | Prediction API endpoints, interactive Streamlit dashboard, Docker & cloud deployment | Planned |
