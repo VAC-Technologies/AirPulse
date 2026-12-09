@@ -1,0 +1,70 @@
+# Python bytecode and cache files
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.crt
+secrets/
+
+# IDE and editor configuration
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Testing and coverage caches
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+
+# Temporary files
+*.tmp
+*.bak
+tmp/
+temp/
+
+# Generated datasets and local databases
+data/bronze/*
+data/silver/*
+data/gold/*
+*.csv
+*.parquet
+*.db
+*.sqlite
+*.sqlite3
+
+# Trained model artifacts
+models/*
+*.pkl
+*.joblib
+*.onnx
+*.h5
+*.pt
+
+# Logs
+*.log
+logs/
+
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini
