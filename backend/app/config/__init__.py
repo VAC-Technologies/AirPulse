@@ -17,6 +17,9 @@ _PLACEHOLDER_OPENAQ_KEY = "your_openaq_api_key_here"
 DEFAULT_OPENAQ_BASE_URL = "https://api.openaq.org/v3"
 DEFAULT_OPENMETEO_WEATHER_BASE_URL = "https://api.open-meteo.com/v1"
 DEFAULT_OPENMETEO_AIR_QUALITY_BASE_URL = "https://air-quality-api.open-meteo.com/v1"
+DEFAULT_FEATURE_LAG_HOURS: tuple[int, ...] = (1, 2, 3, 6, 12)
+DEFAULT_FEATURE_ROLLING_WINDOWS: tuple[int, ...] = (3, 6, 12)
+DEFAULT_WEATHER_SOURCE_PRIORITY: tuple[str, ...] = ("openmeteo_weather",)
 
 
 def _normalize_optional_secret(raw_value: str | None, placeholder: str) -> str | None:
@@ -65,6 +68,40 @@ def _parse_positive_float(env_name: str, default: float) -> float:
     return parsed if parsed > 0.0 else default
 
 
+def _parse_positive_int_tuple(env_name: str, default: tuple[int, ...]) -> tuple[int, ...]:
+    """Parse a comma-separated tuple of positive integers, falling back to default."""
+    raw = os.getenv(env_name)
+    if raw is None or not raw.strip():
+        return default
+    values: list[int] = []
+    for part in raw.split(","):
+        cleaned = part.strip()
+        if not cleaned:
+            continue
+        try:
+            num = int(cleaned)
+        except ValueError:
+            return default
+        if num <= 0:
+            return default
+        if num not in values:
+            values.append(num)
+    return tuple(sorted(values)) if values else default
+
+
+def _parse_str_tuple(env_name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    """Parse a comma-separated tuple of non-empty strings, preserving order."""
+    raw = os.getenv(env_name)
+    if raw is None or not raw.strip():
+        return default
+    values: list[str] = []
+    for part in raw.split(","):
+        cleaned = part.strip()
+        if cleaned and cleaned not in values:
+            values.append(cleaned)
+    return tuple(values) if values else default
+
+
 @dataclass(frozen=True)
 class Settings:
     """Runtime configuration settings for the AirPulse backend."""
@@ -86,6 +123,13 @@ class Settings:
     ingestion_retry_backoff_seconds: float = 1.0
     bronze_data_dir: str = "data/bronze"
     openaq_coverage_radius_km: float = 10.0
+    forecast_horizon_hours: int = 3
+    feature_lag_hours: tuple[int, ...] = DEFAULT_FEATURE_LAG_HOURS
+    feature_rolling_windows: tuple[int, ...] = DEFAULT_FEATURE_ROLLING_WINDOWS
+    weather_source: str | None = None
+    weather_source_priority: tuple[str, ...] = DEFAULT_WEATHER_SOURCE_PRIORITY
+    eda_output_dir: str = "data/gold/eda"
+    features_output_dir: str = "data/gold/features"
 
     @property
     def has_openaq_api_key(self) -> bool:
@@ -124,6 +168,25 @@ def get_settings() -> Settings:
         ),
         bronze_data_dir=os.getenv("BRONZE_DATA_DIR", "data/bronze").strip() or "data/bronze",
         openaq_coverage_radius_km=_parse_positive_float("OPENAQ_COVERAGE_RADIUS_KM", 10.0),
+        forecast_horizon_hours=_parse_positive_int("FORECAST_HORIZON_HOURS", 3),
+        feature_lag_hours=_parse_positive_int_tuple(
+            "FEATURE_LAG_HOURS",
+            DEFAULT_FEATURE_LAG_HOURS,
+        ),
+        feature_rolling_windows=_parse_positive_int_tuple(
+            "FEATURE_ROLLING_WINDOWS",
+            DEFAULT_FEATURE_ROLLING_WINDOWS,
+        ),
+        weather_source=(os.getenv("WEATHER_SOURCE", "").strip() or None),
+        weather_source_priority=_parse_str_tuple(
+            "WEATHER_SOURCE_PRIORITY",
+            DEFAULT_WEATHER_SOURCE_PRIORITY,
+        ),
+        eda_output_dir=os.getenv("EDA_OUTPUT_DIR", "data/gold/eda").strip() or "data/gold/eda",
+        features_output_dir=(
+            os.getenv("FEATURES_OUTPUT_DIR", "data/gold/features").strip()
+            or "data/gold/features"
+        ),
     )
 
 

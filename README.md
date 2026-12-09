@@ -10,8 +10,8 @@
 
 **AirPulse** is a Data Engineering and MLOps platform designed to collect air quality and meteorological data for selected areas of Bengaluru, process it through a structured multi-layer data pipeline, and forecast particulate matter ($PM_{2.5}$) pollution levels using machine learning.
 
-> **Current Project Status (Milestone 3 — Medallion Data Architecture & Database):**
-> Milestones 0, 1, 2, and 3 are implemented: FastAPI `/health`, OpenAQ v3 & Open-Meteo API clients, automated 15-minute Bronze ingestion, and the Bronze → Silver → Gold Medallion pipeline backed by SQLAlchemy and Alembic (`PostgreSQL` for production, `SQLite` for local development/tests). ML training, MLflow tracking, drift monitoring, and the Streamlit dashboard remain planned for future milestones.
+> **Current Project Status (Milestone 4 — EDA & Feature Engineering):**
+> Milestones 0–4 are implemented: FastAPI `/health`, OpenAQ v3 & Open-Meteo clients, automated Bronze ingestion, the Bronze → Silver → Gold database pipeline, Gold Exploratory Data Analysis (`scripts/run_eda.py`), and leakage-free 3-hour $PM_{2.5}$ forecasting feature generation (`scripts/build_features.py`). Model training, MLflow tracking, drift monitoring, and the Streamlit dashboard remain planned for future milestones.
 
 ### Target Bengaluru Zones
 
@@ -58,7 +58,7 @@ AirPulse aims to deliver an end-to-end, reproducible data engineering and MLOps 
 
 ## 4. Technology Stack
 
-### Current Foundation (Milestones 0–3)
+### Current Foundation (Milestones 0–4)
 
 - **Language:** Python 3.10+
 - **Backend Framework:** FastAPI
@@ -66,6 +66,7 @@ AirPulse aims to deliver an end-to-end, reproducible data engineering and MLOps 
 - **HTTP Client:** HTTPX
 - **Data Validation & Schemas:** Pydantic (included with FastAPI)
 - **Database & Migrations:** SQLAlchemy 2.0, Alembic, `psycopg[binary]` (PostgreSQL + SQLite)
+- **Data Analysis & Visualization:** Pandas, Matplotlib, Seaborn
 - **Timezone Data:** `tzdata` (IANA `Asia/Kolkata` support across platforms)
 - **Configuration:** `python-dotenv` (environment variables)
 - **Testing:** Pytest & HTTPX (`fastapi.testclient.TestClient`, `httpx.MockTransport`)
@@ -73,7 +74,7 @@ AirPulse aims to deliver an end-to-end, reproducible data engineering and MLOps 
 
 ### Planned Future Stack (Upcoming Milestones)
 
-- **Data Processing & ML:** Pandas, Scikit-learn
+- **Machine Learning:** Scikit-learn
 - **Experiment Tracking:** MLflow
 - **Monitoring & Drift Detection:** Evidently
 - **Frontend Dashboard:** Streamlit
@@ -132,10 +133,16 @@ AirPulse/
 │   ├── app/
 │   │   ├── __init__.py
 │   │   ├── main.py                              # FastAPI application entrypoint and /health endpoint
+│   │   ├── analysis/
+│   │   │   ├── __init__.py
+│   │   │   └── eda.py                           # M4 Gold Exploratory Data Analysis & visualizations
 │   │   ├── config/
 │   │   │   ├── __init__.py                      # Environment-based configuration loader
 │   │   │   └── zones.py                         # Centralized 10-zone Bengaluru configuration
 │   │   ├── api/                                 # API route modules (future milestones)
+│   │   ├── features/
+│   │   │   ├── __init__.py
+│   │   │   └── pipeline.py                      # M4 leakage-free 3h PM2.5 feature builder
 │   │   ├── ingestion/
 │   │   │   ├── __init__.py
 │   │   │   ├── bronze_storage.py                # Atomic raw Bronze persistence & dedup state
@@ -154,7 +161,7 @@ AirPulse/
 │   │   │   ├── __init__.py
 │   │   │   ├── connection.py                    # SQLAlchemy engine, URL normalization & session scope
 │   │   │   ├── models.py                        # Silver, Gold & Medallion audit ORM tables
-│   │   │   ├── repositories.py                  # Dialect-aware idempotent upserts (SQLite/PostgreSQL)
+│   │   │   ├── repositories.py                  # Dialect-aware idempotent upserts & Gold queries
 │   │   │   └── migrations/                      # Alembic migration scripts & environment
 │   │   ├── medallion/
 │   │   │   ├── __init__.py
@@ -173,6 +180,8 @@ AirPulse/
 │       ├── test_bronze_storage.py               # Bronze storage layout, atomic writes & dedup tests
 │       ├── test_coverage.py                     # Haversine & coverage audit tests
 │       ├── test_database.py                     # DB URL normalization, Alembic & constraint tests
+│       ├── test_eda.py                          # M4 Gold EDA & visualization tests
+│       ├── test_features.py                     # M4 feature alignment, lags, rolling & leakage tests
 │       ├── test_gold_aggregator.py              # Gold separation, missing-only & idempotency tests
 │       ├── test_health.py                       # M0 backend import and /health tests
 │       ├── test_medallion_pipeline.py           # End-to-end M3 pipeline & CLI tests
@@ -188,9 +197,11 @@ AirPulse/
 ├── data/
 │   ├── bronze/              # Raw ingested JSON batches partitioned by source/YYYY/MM/DD (ignored by Git)
 │   ├── silver/              # Local folder retained (Silver records stored in DB, ignored by Git)
-│   └── gold/                # Local folder retained (Gold aggregates stored in DB, ignored by Git)
+│   └── gold/                # Generated EDA reports & feature datasets under eda/ & features/ (ignored by Git)
 ├── docs/                    # Project documentation and architecture notes
 ├── scripts/
+│   ├── build_features.py    # M4 CLI runner for leakage-free 3h PM2.5 feature generation
+│   ├── run_eda.py           # M4 CLI runner for Gold Exploratory Data Analysis
 │   ├── run_ingestion.py     # M2 CLI runner (single cycle or scheduled Bronze ingestion)
 │   ├── run_medallion.py     # M3 CLI runner (Bronze -> Silver -> Gold Medallion pipeline)
 │   └── test_data_sources.py # Manual M1 API connectivity verification script
@@ -501,7 +512,55 @@ The Medallion pipeline never starts automatically when importing FastAPI (`backe
 
 ---
 
-## 13. Planned Development Milestones
+## 13. Exploratory Data Analysis & Feature Engineering (Milestone 4)
+
+Milestone 4 builds reusable EDA reports and a leakage-free 3-hour $PM_{2.5}$ forecasting feature dataset directly from Gold tables (`backend/app/analysis/`, `backend/app/features/`).
+
+### 13.1 Exploratory Data Analysis (`backend/app/analysis/eda.py`)
+
+- Queries `gold_hourly_air_quality`, `gold_hourly_weather`, and read-only Silver quality statistics while keeping `ground_observation` and `model_forecast` sources strictly separated.
+- Computes counts by zone/parameter/source/unit, $PM_{2.5}$/$PM_{10}$ summary statistics, hourly (`Asia/Kolkata`) and weekday/weekend patterns, zone comparisons, weather-pollution Pearson correlations (reported only when `n >= 3` non-constant aligned pairs exist), missing-value percentages, and timestamp coverage gaps.
+- Generates PNG charts using Matplotlib/Seaborn (`pm25_pm10_distributions.png`, `hourly_pm25_pattern.png`, `weekday_vs_weekend_pm25.png`, `zone_pm25_comparison.png`, `weather_pollution_correlations.png`, `missingness_and_coverage.png`), plus `eda_summary.json` and `eda_report.md` under `EDA_OUTPUT_DIR` (`data/gold/eda/`).
+
+### 13.2 Feature Engineering & Target Definition (`backend/app/features/pipeline.py`)
+
+- **Forecast Target:** `target_pm2_5_3h` — the $PM_{2.5}$ concentration exactly `FORECAST_HORIZON_HOURS` (`3`) hours after `timestamp_utc`.
+- **Feature Groups:**
+  - **Identification & Provenance:** `zone_id`, `zone_name`, `timestamp_utc`, `aq_source`, `aq_source_type`, `aq_unit`, and `weather_source` / `weather_source_type` (when weather data exists).
+  - **Time Features (`Asia/Kolkata`):** `hour`, `day`, `month`, `weekday`, `is_weekend`.
+  - **Lags (`FEATURE_LAG_HOURS=1,2,3,6,12`):** `pm2_5_current`, `pm2_5_lag_1h`, `pm2_5_lag_2h`, `pm2_5_lag_3h`, `pm2_5_lag_6h`, `pm2_5_lag_12h`.
+  - **Rolling Windows (`FEATURE_ROLLING_WINDOWS=3,6,12`):** `pm2_5_rolling_mean_3h`, `pm2_5_rolling_mean_6h`, `pm2_5_rolling_mean_12h` computed over trailing `[t - (w-1)h .. t]` windows (`<= t`).
+  - **Weather Features:** Only weather parameters present in `gold_hourly_weather` (e.g., `temperature_2m`, `relative_humidity_2m`, `wind_speed_10m`, `wind_direction_10m`, `surface_pressure`, `precipitation`) aligned strictly at `timestamp_utc == t`.
+- **Missing-Data Handling & Leakage Prevention:**
+  - Each `(zone_id, aq_source, aq_source_type, aq_unit)` series is processed independently and reindexed onto an exact 1-hour UTC grid before computing `.shift(...)` and `.rolling(...)`, then filtered back to actual observed timestamps `t`.
+  - Missing hours and null observations are never forward-filled, backfilled, or interpolated; missing target hours retain `NaN` unless `--drop-missing-target` is specified.
+  - Features at `t` strictly use information at or before `t`.
+
+### 13.3 Running EDA and Building Features
+
+```powershell
+# Run Exploratory Data Analysis on Gold tables
+python scripts/run_eda.py
+
+# Build the 3-hour PM2.5 forecasting feature CSV + metadata
+python scripts/build_features.py
+
+# Optional: filter by source/zone, drop missing targets, or select weather source/priority
+python scripts/build_features.py --source openmeteo_air_quality --zone central_bengaluru --drop-missing-target
+python scripts/build_features.py --weather-source openmeteo_weather --weather-source-priority openmeteo_weather
+```
+
+Default outputs are written under `data/gold/eda/` and `data/gold/features/` (both ignored by `.gitignore`).
+
+### 13.4 Weather Source Selection & Known M4 Limitations
+
+- **Weather Source Selection & Ambiguity Handling:** Configure `WEATHER_SOURCE` (explicit single weather source) and/or `WEATHER_SOURCE_PRIORITY` (default `openmeteo_weather`) in `.env` or via `--weather-source` / `--weather-source-priority`. If multiple weather sources exist for the same `(zone_id, timestamp_utc)` and cannot be uniquely resolved by the configured source or priority order (or if incompatible weather units exist for the same parameter), feature generation raises `AmbiguousWeatherSourceError` (CLI exits `1` with an explicit error) rather than silently picking an arbitrary source. Selected `weather_source` and `weather_source_type` provenance are preserved in the output dataset and metadata.
+- No ML models are trained or evaluated in M4 (deferred to M5+).
+- Sparse or newly initialized Gold tables with fewer than 4 consecutive hours will yield `NaN` values for longer lags and `target_pm2_5_3h`.
+
+---
+
+## 14. Planned Development Milestones
 
 | Milestone | Scope | Status |
 | :--- | :--- | :--- |
@@ -509,9 +568,10 @@ The Medallion pipeline never starts automatically when importing FastAPI (`backe
 | **M1** | OpenAQ v3 & Open-Meteo API clients, Bengaluru zones, schemas, coverage audit, and mocked tests | Completed |
 | **M2** | Automated Bronze ingestion, incremental OpenAQ overlap/dedup, retries, and 15-minute scheduler | Completed |
 | **M3** | Medallion Bronze → Silver → Gold pipeline, SQLAlchemy models, and Alembic migrations | Completed |
-| **M4** | Baseline & tuned $PM_{2.5}$ forecasting models with MLflow tracking | Planned |
-| **M5** | Drift detection, performance monitoring, and controlled retraining | Planned |
-| **M6** | Prediction API endpoints, interactive Streamlit dashboard, Docker & cloud deployment | Planned |
+| **M4** | Gold Exploratory Data Analysis and leakage-free 3h $PM_{2.5}$ feature engineering | Completed |
+| **M5** | Baseline & tuned $PM_{2.5}$ forecasting models with MLflow tracking | Planned |
+| **M6** | Drift detection, performance monitoring, and controlled retraining | Planned |
+| **M7** | Prediction API endpoints, interactive Streamlit dashboard, Docker & cloud deployment | Planned |
 
 ---
 

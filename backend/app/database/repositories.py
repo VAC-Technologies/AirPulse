@@ -4,7 +4,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -309,3 +309,108 @@ def record_medallion_run(session: Session, run_data: dict[str, Any]) -> Medallio
     session.add(run_record)
     session.flush()
     return run_record
+
+
+def fetch_gold_hourly_air_quality(
+    session: Session,
+    *,
+    sources: Sequence[str] | None = None,
+    source_types: Sequence[str] | None = None,
+    zones: Sequence[str] | None = None,
+    parameters: Sequence[str] | None = None,
+) -> list[GoldHourlyAirQuality]:
+    """Query Gold hourly air-quality records with optional deterministic filters."""
+    stmt = select(GoldHourlyAirQuality)
+    if sources:
+        stmt = stmt.where(GoldHourlyAirQuality.source.in_(list(sources)))
+    if source_types:
+        stmt = stmt.where(GoldHourlyAirQuality.source_type.in_(list(source_types)))
+    if zones:
+        stmt = stmt.where(GoldHourlyAirQuality.zone_id.in_(list(zones)))
+    if parameters:
+        stmt = stmt.where(GoldHourlyAirQuality.parameter.in_(list(parameters)))
+    stmt = stmt.order_by(
+        GoldHourlyAirQuality.zone_id,
+        GoldHourlyAirQuality.source,
+        GoldHourlyAirQuality.source_type,
+        GoldHourlyAirQuality.parameter,
+        GoldHourlyAirQuality.hour_utc,
+    )
+    return list(session.scalars(stmt).all())
+
+
+def fetch_gold_hourly_weather(
+    session: Session,
+    *,
+    sources: Sequence[str] | None = None,
+    source_types: Sequence[str] | None = None,
+    zones: Sequence[str] | None = None,
+    parameters: Sequence[str] | None = None,
+) -> list[GoldHourlyWeather]:
+    """Query Gold hourly weather records with optional deterministic filters."""
+    stmt = select(GoldHourlyWeather)
+    if sources:
+        stmt = stmt.where(GoldHourlyWeather.source.in_(list(sources)))
+    if source_types:
+        stmt = stmt.where(GoldHourlyWeather.source_type.in_(list(source_types)))
+    if zones:
+        stmt = stmt.where(GoldHourlyWeather.zone_id.in_(list(zones)))
+    if parameters:
+        stmt = stmt.where(GoldHourlyWeather.parameter.in_(list(parameters)))
+    stmt = stmt.order_by(
+        GoldHourlyWeather.zone_id,
+        GoldHourlyWeather.source,
+        GoldHourlyWeather.source_type,
+        GoldHourlyWeather.parameter,
+        GoldHourlyWeather.hour_utc,
+    )
+    return list(session.scalars(stmt).all())
+
+
+def fetch_gold_zone_summaries(
+    session: Session,
+    *,
+    sources: Sequence[str] | None = None,
+    source_types: Sequence[str] | None = None,
+    zones: Sequence[str] | None = None,
+) -> list[GoldZoneSummary]:
+    """Query Gold daily zone summaries ordered deterministically."""
+    stmt = select(GoldZoneSummary)
+    if sources:
+        stmt = stmt.where(GoldZoneSummary.source.in_(list(sources)))
+    if source_types:
+        stmt = stmt.where(GoldZoneSummary.source_type.in_(list(source_types)))
+    if zones:
+        stmt = stmt.where(GoldZoneSummary.zone_id.in_(list(zones)))
+    stmt = stmt.order_by(
+        GoldZoneSummary.zone_id,
+        GoldZoneSummary.summary_date_utc,
+        GoldZoneSummary.parameter,
+        GoldZoneSummary.source,
+        GoldZoneSummary.source_type,
+    )
+    return list(session.scalars(stmt).all())
+
+
+def fetch_silver_quality_overview(session: Session) -> dict[str, Any]:
+    """Read lightweight Silver record, rejected, and Medallion duplicate/skip counts."""
+    silver_total = session.scalar(select(func.count()).select_from(SilverMeasurement)) or 0
+    silver_missing = (
+        session.scalar(
+            select(func.count())
+            .select_from(SilverMeasurement)
+            .where(SilverMeasurement.is_missing.is_(True))
+        )
+        or 0
+    )
+    rejected_total = session.scalar(select(func.count()).select_from(SilverRejectedRecord)) or 0
+    duplicates_skipped_total = (
+        session.scalar(select(func.coalesce(func.sum(MedallionRun.silver_records_skipped), 0)))
+        or 0
+    )
+    return {
+        "silver_total_rows": int(silver_total),
+        "silver_missing_rows": int(silver_missing),
+        "silver_rejected_rows": int(rejected_total),
+        "medallion_duplicates_skipped_total": int(duplicates_skipped_total),
+    }
