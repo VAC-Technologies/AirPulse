@@ -29,6 +29,42 @@ def _normalize_optional_secret(raw_value: str | None, placeholder: str) -> str |
     return cleaned
 
 
+def _parse_positive_int(env_name: str, default: int) -> int:
+    """Parse a positive integer environment variable, falling back to default."""
+    raw = os.getenv(env_name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        parsed = int(raw.strip())
+    except ValueError:
+        return default
+    return parsed if parsed > 0 else default
+
+
+def _parse_non_negative_int(env_name: str, default: int) -> int:
+    """Parse a non-negative integer environment variable, falling back to default."""
+    raw = os.getenv(env_name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        parsed = int(raw.strip())
+    except ValueError:
+        return default
+    return parsed if parsed >= 0 else default
+
+
+def _parse_positive_float(env_name: str, default: float) -> float:
+    """Parse a positive float environment variable, falling back to default."""
+    raw = os.getenv(env_name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        parsed = float(raw.strip())
+    except ValueError:
+        return default
+    return parsed if parsed > 0.0 else default
+
+
 @dataclass(frozen=True)
 class Settings:
     """Runtime configuration settings for the AirPulse backend."""
@@ -43,6 +79,13 @@ class Settings:
     openmeteo_air_quality_base_url: str = DEFAULT_OPENMETEO_AIR_QUALITY_BASE_URL
     http_connect_timeout: float = 5.0
     http_read_timeout: float = 15.0
+    ingestion_interval_minutes: int = 15
+    ingestion_overlap_minutes: int = 60
+    ingestion_lookback_hours: int = 24
+    ingestion_max_retries: int = 3
+    ingestion_retry_backoff_seconds: float = 1.0
+    bronze_data_dir: str = "data/bronze"
+    openaq_coverage_radius_km: float = 10.0
 
     @property
     def has_openaq_api_key(self) -> bool:
@@ -71,6 +114,16 @@ def get_settings() -> Settings:
             "OPENMETEO_AIR_QUALITY_BASE_URL",
             DEFAULT_OPENMETEO_AIR_QUALITY_BASE_URL,
         ).rstrip("/"),
+        ingestion_interval_minutes=_parse_positive_int("INGESTION_INTERVAL_MINUTES", 15),
+        ingestion_overlap_minutes=_parse_non_negative_int("INGESTION_OVERLAP_MINUTES", 60),
+        ingestion_lookback_hours=_parse_positive_int("INGESTION_LOOKBACK_HOURS", 24),
+        ingestion_max_retries=_parse_non_negative_int("INGESTION_MAX_RETRIES", 3),
+        ingestion_retry_backoff_seconds=_parse_positive_float(
+            "INGESTION_RETRY_BACKOFF_SECONDS",
+            1.0,
+        ),
+        bronze_data_dir=os.getenv("BRONZE_DATA_DIR", "data/bronze").strip() or "data/bronze",
+        openaq_coverage_radius_km=_parse_positive_float("OPENAQ_COVERAGE_RADIUS_KM", 10.0),
     )
 
 

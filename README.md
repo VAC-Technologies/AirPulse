@@ -10,8 +10,8 @@
 
 **AirPulse** is a Data Engineering and MLOps platform designed to collect air quality and meteorological data for selected areas of Bengaluru, process it through a structured multi-layer data pipeline, and forecast particulate matter ($PM_{2.5}$) pollution levels using machine learning.
 
-> **Current Project Status (Milestone 1 — Data Source Integration):**
-> Milestone 0 (foundation, FastAPI `/health`, configuration, tests) and Milestone 1 (OpenAQ v3 client, Open-Meteo weather & air-quality forecast clients, centralized Bengaluru target zones, normalized ingestion schemas, coverage audit, and mocked tests) are implemented. Automated scheduling, database persistence, ETL pipelines, ML training, drift monitoring, and the Streamlit dashboard remain planned for future milestones and are **not yet running or implemented**.
+> **Current Project Status (Milestone 2 — Automated Data Ingestion):**
+> Milestones 0, 1, and 2 are implemented: FastAPI `/health`, OpenAQ v3 & Open-Meteo clients, centralized Bengaluru target zones, raw Bronze storage (`data/bronze/`), incremental OpenAQ time-window ingestion with overlap deduplication, retries/backoff, and a configurable 15-minute local scheduler (`scripts/run_ingestion.py`). Silver/Gold transformations, PostgreSQL storage, ML training, drift monitoring, and the Streamlit dashboard remain planned for future milestones.
 
 ### Target Bengaluru Zones
 
@@ -139,14 +139,18 @@ AirPulse/
 │   │   ├── api/                                 # API route modules (future milestones)
 │   │   ├── ingestion/
 │   │   │   ├── __init__.py
+│   │   │   ├── bronze_storage.py                # Atomic raw Bronze persistence & dedup state
+│   │   │   ├── coverage.py                      # Haversine-based OpenAQ station coverage audit
+│   │   │   ├── data_source_service.py           # Unified M1 data source service facade
 │   │   │   ├── http_client.py                   # Shared HTTPX GET, timeout, error, and timestamp helpers
-│   │   │   ├── schemas.py                       # Normalized measurement, forecast, & coverage schemas
 │   │   │   ├── openaq_client.py                 # OpenAQ API v3 client
+│   │   │   ├── openmeteo_air_quality_client.py  # Open-Meteo Air Quality Forecast API client
 │   │   │   ├── openmeteo_common.py              # Shared Open-Meteo hourly normalization helpers
 │   │   │   ├── openmeteo_weather_client.py      # Open-Meteo Weather Forecast API client
-│   │   │   ├── openmeteo_air_quality_client.py  # Open-Meteo Air Quality Forecast API client
-│   │   │   ├── coverage.py                      # Haversine-based OpenAQ station coverage audit
-│   │   │   └── data_source_service.py           # Unified M1 data source service facade
+│   │   │   ├── orchestrator.py                  # M2 independent provider & incremental ingestion orchestrator
+│   │   │   ├── retry.py                         # Exponential backoff retries & secret redaction
+│   │   │   ├── scheduler.py                     # Overlap-safe 15-minute local ingestion scheduler
+│   │   │   └── schemas.py                       # Normalized schemas & M2 execution summaries
 │   │   ├── database/                            # Database models and session setup (future milestones)
 │   │   ├── pipelines/                           # Bronze/Silver/Gold ETL pipelines (future milestones)
 │   │   ├── models/                              # ML model training & inference (future milestones)
@@ -154,20 +158,24 @@ AirPulse/
 │   │
 │   └── tests/
 │       ├── __init__.py
+│       ├── test_bronze_storage.py               # Bronze storage layout, atomic writes & dedup tests
+│       ├── test_coverage.py                     # Haversine & coverage audit tests
 │       ├── test_health.py                       # M0 backend import and /health tests
-│       ├── test_zones.py                        # Bengaluru zone configuration tests
 │       ├── test_openaq_client.py                # Mocked OpenAQ v3 client tests
-│       ├── test_openmeteo_weather_client.py     # Mocked Open-Meteo weather client tests
 │       ├── test_openmeteo_air_quality_client.py # Mocked Open-Meteo air-quality client tests
-│       └── test_coverage.py                     # Haversine & coverage audit tests
+│       ├── test_openmeteo_weather_client.py     # Mocked Open-Meteo weather client tests
+│       ├── test_retry_and_orchestrator.py       # Retry, incremental OpenAQ & orchestration tests
+│       ├── test_scheduler_and_cli.py            # Scheduler interval, overlap, shutdown & CLI tests
+│       └── test_zones.py                        # Bengaluru zone configuration tests
 │
 ├── frontend/                # Streamlit UI (future milestones)
 ├── data/
-│   ├── bronze/              # Raw ingested data (ignored by Git)
-│   ├── silver/              # Cleaned and validated data (ignored by Git)
-│   └── gold/                # Feature-engineered datasets (ignored by Git)
+│   ├── bronze/              # Raw ingested JSON batches partitioned by source/YYYY/MM/DD (ignored by Git)
+│   ├── silver/              # Cleaned and validated data (future milestones, ignored by Git)
+│   └── gold/                # Feature-engineered datasets (future milestones, ignored by Git)
 ├── docs/                    # Project documentation and architecture notes
 ├── scripts/
+│   ├── run_ingestion.py     # M2 CLI runner (single cycle or scheduled Bronze ingestion)
 │   └── test_data_sources.py # Manual M1 API connectivity verification script
 ├── models/                  # Saved model artifacts (ignored by Git)
 ├── docker/                  # Dockerfiles and compose configs (future milestones)
@@ -338,25 +346,101 @@ To also run the 10-zone Bengaluru OpenAQ coverage audit (requires `OPENAQ_API_KE
 python scripts/test_data_sources.py --zone central_bengaluru --audit-coverage
 ```
 
-### 10.7 Current M1 Limitations
+### 10.7 Current M1/M2 Boundaries
 
-- Data fetching is strictly on-demand via Python clients/scripts; no continuous ingestion pipeline or 15-minute scheduler is active.
-- Fetched data is returned in memory as normalized Pydantic objects and is not persisted to a database or Bronze/Silver/Gold storage yet.
-- OpenAQ station discovery and measurements require a valid `OPENAQ_API_KEY`.
+- Raw ingested payloads are stored only in the Bronze JSON layer (`data/bronze/`); Silver/Gold transformations, PostgreSQL persistence, ML training, drift monitoring, and the Streamlit UI belong to subsequent milestones.
+- Importing the FastAPI app (`backend.app.main`) does **not** start the ingestion scheduler automatically; scheduling is launched explicitly via `scripts/run_ingestion.py --schedule`.
+- OpenAQ station discovery and measurements require a valid `OPENAQ_API_KEY` and unimpeded HTTPS access to `api.openaq.org`.
 
 ---
 
-## 11. Planned Development Milestones
+## 11. Automated Data Ingestion (Milestone 2)
+
+Milestone 2 introduces automated, fault-isolated Bronze ingestion across all ten Bengaluru target zones (`backend/app/ingestion/orchestrator.py`, `bronze_storage.py`, `retry.py`, `scheduler.py`).
+
+### 11.1 M2 Architecture
+
+- **Independent Provider Tasks:** `IngestionOrchestrator` runs `openaq`, `openmeteo_weather`, and `openmeteo_air_quality` independently. A failure or missing API key in one provider (or one zone) does not block the remaining providers or zones.
+- **Incremental OpenAQ Ingestion:** Queries OpenAQ `/v3/locations` to map stations within `OPENAQ_COVERAGE_RADIUS_KM` (`10.0` km default), then queries `/v3/sensors/{id}/measurements` over `[last_watermark - INGESTION_OVERLAP_MINUTES, now]` (default `60` minutes overlap, or `24` hours initial lookback). Deterministic SHA-256 deduplication keys prevent duplicate records across overlapping windows without fabricating missing observations.
+- **Ground Observations vs. Model Forecasts:** OpenAQ sensor records remain classified as `ground_observation`, whereas Open-Meteo weather and air-quality hourly series are preserved separately as `model_forecast`.
+
+### 11.2 Raw Bronze Storage Structure
+
+Raw provider payloads and sanitized request metadata are written atomically (`.tmp_*` + `os.replace`) under `BRONZE_DATA_DIR` (`data/bronze/`):
+
+```text
+data/bronze/
+├── openaq/
+│   └── YYYY/MM/DD/<zone_id>_<timestamp>_<run_id>_s<sensor_id>_<nonce>.json
+├── openmeteo_weather/
+│   └── YYYY/MM/DD/<zone_id>_<timestamp>_<run_id>_<nonce>.json
+├── openmeteo_air_quality/
+│   └── YYYY/MM/DD/<zone_id>_<timestamp>_<run_id>_<nonce>.json
+└── _state/
+    └── ingestion_state.json   # Per-sensor watermarks & seen dedup keys
+```
+
+Previous runs are never overwritten, corrupted JSON or state files are handled safely without crashing, and API secrets/headers are redacted before persistence or logging.
+
+### 11.3 Configuration & 15-Minute Scheduler Interval
+
+Configure M2 behavior in `.env` (see `.env.example`):
+
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `INGESTION_INTERVAL_MINUTES` | `15` | Scheduler repeat interval in minutes |
+| `INGESTION_OVERLAP_MINUTES` | `60` | OpenAQ incremental overlap window in minutes |
+| `INGESTION_LOOKBACK_HOURS` | `24` | Initial OpenAQ lookback when no sensor watermark exists |
+| `INGESTION_MAX_RETRIES` | `3` | Retry attempts on transient network/5xx/429 errors |
+| `INGESTION_RETRY_BACKOFF_SECONDS` | `1.0` | Exponential backoff base delay (`base * 2^attempt`) |
+| `BRONZE_DATA_DIR` | `data/bronze` | Root directory for raw Bronze JSON storage |
+| `OPENAQ_COVERAGE_RADIUS_KM` | `10.0` | Maximum distance (km) to associate a station with a zone |
+
+### 11.4 Running One Ingestion Cycle & Starting the Scheduler
+
+Run a single cycle across all 3 providers and all 10 Bengaluru zones:
+
+```powershell
+python scripts/run_ingestion.py --once
+```
+
+Run a selected source and/or zone for a single cycle:
+
+```powershell
+python scripts/run_ingestion.py --source openmeteo_weather --zone central_bengaluru --once
+```
+
+Start the local repeated scheduler (defaults to `INGESTION_INTERVAL_MINUTES=15`, prevents overlapping cycles, and shuts down gracefully on `Ctrl+C` / `SIGTERM`):
+
+```powershell
+python scripts/run_ingestion.py --schedule
+```
+
+Override the interval from the CLI if needed:
+
+```powershell
+python scripts/run_ingestion.py --schedule --interval-minutes 15
+```
+
+### 11.5 Logging, Retries & Known API Limitations
+
+- Every run generates a unique `run_id` and records `start`/`completion` timestamps, duration, `status` (`success`, `partial_success`, `failed`), `records_fetched`, `records_written`, `duplicates_skipped`, and sanitized `error`/`limitations`.
+- Transient network errors, timeouts, HTTP `429`, and HTTP `5xx` responses are retried with exponential backoff; non-retryable failures (`missing_api_key`, `401`/`403`/`404`) fail fast without leaking secrets.
+- **Public API Limitations:** Upstream station coverage is uneven across Bengaluru (zones without a station within the configured radius do not get fabricated OpenAQ values), sensor queries are capped at 10 pages (`1000` records) per window, and upstream station reporting frequency is independent of the 15-minute polling interval.
+
+---
+
+## 12. Planned Development Milestones
 
 | Milestone | Scope | Status |
 | :--- | :--- | :--- |
 | **M0** | Project foundation, folder structure, FastAPI `/health`, config, tests, and Git setup | Completed |
 | **M1** | OpenAQ v3 & Open-Meteo API clients, Bengaluru zones, schemas, coverage audit, and mocked tests | Completed |
-| **M2** | Data cleaning, validation, Silver/Gold pipelines, and PostgreSQL integration | Planned |
-| **M3** | Baseline & tuned $PM_{2.5}$ forecasting models with MLflow tracking | Planned |
-| **M4** | Drift detection, performance monitoring, and controlled retraining | Planned |
-| **M5** | Prediction API endpoints and interactive Streamlit dashboard | Planned |
-| **M6** | Containerization with Docker and cloud deployment | Planned |
+| **M2** | Automated Bronze ingestion, incremental OpenAQ overlap/dedup, retries, and 15-minute scheduler | Completed |
+| **M3** | Data cleaning, validation, Silver/Gold pipelines, and PostgreSQL integration | Planned |
+| **M4** | Baseline & tuned $PM_{2.5}$ forecasting models with MLflow tracking | Planned |
+| **M5** | Drift detection, performance monitoring, and controlled retraining | Planned |
+| **M6** | Prediction API endpoints, interactive Streamlit dashboard, Docker & cloud deployment | Planned |
 
 ---
 

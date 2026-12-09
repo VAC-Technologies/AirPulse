@@ -411,6 +411,7 @@ class OpenAQClient:
             zone_name=zone.name if zone else None,
             records=records,
             metadata={"location_id": location_id, "meta": meta},
+            raw_response={"meta": meta, "results": raw_items},
         )
 
     def get_sensor_measurements(
@@ -519,4 +520,5 @@ class OpenAQClient:
                 "datetime_to": to_iso,
                 "meta": meta,
             },
+            raw_response={"meta": meta, "results": raw_items},
         )

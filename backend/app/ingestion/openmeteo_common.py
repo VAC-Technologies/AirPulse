@@ -142,6 +142,7 @@ def fetch_openmeteo_hourly_for_zone(
             "is_model_generated": True,
             **(extra_metadata or {}),
         },
+        raw_response=payload,
     )
 
 

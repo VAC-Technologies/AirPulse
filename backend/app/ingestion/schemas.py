@@ -64,6 +64,7 @@ class NormalizedFetchResult(BaseModel):
     records: list[NormalizedRecord] = Field(default_factory=list)
     error: APIErrorInfo | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
+    raw_response: dict[str, Any] | list[dict[str, Any]] | None = None
 
     @property
     def is_success(self) -> bool:
@@ -175,3 +176,63 @@ class CoverageAuditReport(BaseModel):
     total_stations_discovered: int
     zones: list[ZoneCoverageResult]
     error: APIErrorInfo | None = None
+
+
+class IngestionTaskStatus(str, Enum):
+    """Outcome status for a zone, source, or full ingestion cycle."""
+
+    SUCCESS = "success"
+    PARTIAL_SUCCESS = "partial_success"
+    FAILED = "failed"
+
+
+class ZoneIngestionSummary(BaseModel):
+    """Execution metadata and counts for one source-zone ingestion task."""
+
+    run_id: str
+    source: str
+    zone_id: str
+    zone_name: str
+    started_at: datetime
+    completed_at: datetime
+    duration_seconds: float
+    status: IngestionTaskStatus
+    records_fetched: int = 0
+    records_written: int = 0
+    duplicates_skipped: int = 0
+    attempts: int = 1
+    bronze_file: str | None = None
+    error: APIErrorInfo | None = None
+    limitations: list[str] = Field(default_factory=list)
+
+
+class SourceIngestionSummary(BaseModel):
+    """Aggregated execution summary for one data provider across target zones."""
+
+    run_id: str
+    source: str
+    started_at: datetime
+    completed_at: datetime
+    duration_seconds: float
+    status: IngestionTaskStatus
+    zones_succeeded: int = 0
+    zones_partial: int = 0
+    zones_failed: int = 0
+    total_records_fetched: int = 0
+    total_records_written: int = 0
+    total_duplicates_skipped: int = 0
+    zone_summaries: list[ZoneIngestionSummary] = Field(default_factory=list)
+    error: APIErrorInfo | None = None
+    limitations: list[str] = Field(default_factory=list)
+
+
+class IngestionCycleSummary(BaseModel):
+    """Top-level execution summary for a full or filtered ingestion cycle."""
+
+    run_id: str
+    started_at: datetime
+    completed_at: datetime
+    duration_seconds: float
+    status: IngestionTaskStatus
+    sources: dict[str, SourceIngestionSummary] = Field(default_factory=dict)
+    skipped_due_to_overlap: bool = False
