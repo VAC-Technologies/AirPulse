@@ -659,3 +659,98 @@ def test_single_zone_sensor_and_missing_station_handling(tmp_path: Path) -> None
     assert call_counter["sensor_7701"] == 1
     assert summary.zone_summaries[0].status == IngestionTaskStatus.SUCCESS
     assert summary.zone_summaries[1].status == IngestionTaskStatus.PARTIAL_SUCCESS
+
+
+def test_empty_openaq_sensor_response_skips_filter_new_records_and_keeps_watermark(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    """Empty OpenAQ sensor responses must not call filter_new_records or alter watermarks."""
+    existing_wm = datetime(2026, 12, 9, 10, 0, tzinfo=timezone.utc)
+    storage = BronzeStorage(base_dir=tmp_path / "bronze")
+    storage.commit_sensor_progress(
+        sensor_id=7701,
+        latest_timestamp=existing_wm,
+        new_dedup_keys=["existing-key-1"],
+        zone_ids=["rajajinagar", "central_bengaluru"],
+    )
+
+    filter_calls = {"count": 0}
+    original_filter = storage.filter_new_records
+
+    def spy_filter(records):
+        filter_calls["count"] += 1
+        return original_filter(records)
+
+    monkeypatch.setattr(storage, "filter_new_records", spy_filter)
+
+    def mixed_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v3/locations":
+            return httpx.Response(
+                200,
+                json={
+                    "meta": {"found": 1},
+                    "results": [
+                        {
+                            "id": 8801,
+                            "name": "Mock Shared Station",
+                            "coordinates": {"latitude": 12.9850, "longitude": 77.5750},
+                            "sensors": [
+                                {"id": 7701, "name": "pm25", "parameter": {"id": 2, "name": "pm25", "units": "µg/m³"}},
+                                {"id": 7702, "name": "pm10", "parameter": {"id": 1, "name": "pm10", "units": "µg/m³"}},
+                            ],
+                        }
+                    ],
+                },
+            )
+        if request.url.path == "/v3/sensors/7701/measurements":
+            # Empty response for sensor 7701 (which has existing watermark 10:00Z)
+            return httpx.Response(200, json={"meta": {"found": 0}, "results": []})
+        if request.url.path == "/v3/sensors/7702/measurements":
+            # Empty response for previously unseen sensor 7702
+            return httpx.Response(200, json={"meta": {"found": 0}, "results": []})
+        return httpx.Response(404)
+
+    settings = Settings(
+        app_name="AirPulse",
+        app_env="test",
+        database_url="sqlite:///:memory:",
+        openaq_api_key="mock-key",
+        ingestion_max_retries=0,
+        openaq_request_pace_seconds=0.0,
+        bronze_data_dir=str(tmp_path / "bronze"),
+        openaq_coverage_radius_km=10.0,
+    )
+    orch = IngestionOrchestrator(
+        settings=settings,
+        openaq_client=OpenAQClient(settings=settings, http_client=_mock_client(mixed_handler)),
+        bronze_storage=storage,
+        sleep_fn=lambda _s: None,
+    )
+
+    zones = [get_zone_by_id("rajajinagar"), get_zone_by_id("central_bengaluru")]
+    state_file = tmp_path / "bronze" / "_state" / "ingestion_state.json"
+    state_before = state_file.read_bytes()
+
+    # Track lock acquisitions: only pre-loop get_shared_sensor_watermark should inspect state (2 sensors = 2 locks, 0 inside projection loop)
+    lock_acquires = {"count": 0}
+    orig_cross_lock = storage._state_cross_lock
+
+    def spy_cross_lock():
+        lock_acquires["count"] += 1
+        return orig_cross_lock()
+
+    monkeypatch.setattr(storage, "_state_cross_lock", spy_cross_lock)
+
+    summary = orch.ingest_openaq(zones=zones, run_id="empty-1")
+
+    assert summary.status == IngestionTaskStatus.SUCCESS
+    assert summary.total_records_fetched == 0
+    assert summary.total_records_written == 0
+    assert filter_calls["count"] == 0
+    assert lock_acquires["count"] == 2  # once per unique sensor window check only; 0 during empty projection loop
+    assert state_file.read_bytes() == state_before
+    monkeypatch.undo()
+    assert storage.get_shared_sensor_watermark(7701, ["rajajinagar", "central_bengaluru"]) == existing_wm
+    assert storage.get_shared_sensor_watermark(7702, ["rajajinagar", "central_bengaluru"]) is None
+    assert not (tmp_path / "bronze" / "openaq").exists()

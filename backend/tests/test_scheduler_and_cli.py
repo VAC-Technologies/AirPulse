@@ -1,6 +1,8 @@
 """Automated tests for M2 scheduler configuration, overlap guard, shutdown, and CLI."""
 
 from datetime import datetime, timezone
+import io
+import logging
 import threading
 import time
 
@@ -13,7 +15,7 @@ from backend.app.ingestion.scheduler import (
     reset_scheduler_instance,
 )
 from backend.app.ingestion.schemas import IngestionCycleSummary, IngestionTaskStatus
-from scripts.run_ingestion import build_parser, main as cli_main
+from scripts.run_ingestion import build_parser, configure_cli_logging, main as cli_main
 
 
 class _FakeOrchestrator:
@@ -170,3 +172,50 @@ def test_failed_cycle_does_not_stop_future_scheduled_cycles() -> None:
     scheduler.stop(wait=True, timeout=2.0)
 
     assert len(flaky.calls) == 2
+
+
+def test_cli_logging_routes_info_and_warning_to_stdout_and_errors_to_stderr(capsys) -> None:
+    """Verify INFO/WARNING log to stdout cleanly while ERROR/CRITICAL stay on stderr and summaries flush."""
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+    isolated_logger = logging.getLogger("airpulse.test.cli_logging")
+    isolated_logger.propagate = False
+    isolated_logger.handlers.clear()
+
+    configure_cli_logging(
+        logging.INFO,
+        target_logger=isolated_logger,
+        stdout_stream=out_buf,
+        stderr_stream=err_buf,
+    )
+    # Second call should replace AirPulse CLI handlers cleanly without duplicates
+    configure_cli_logging(
+        logging.INFO,
+        target_logger=isolated_logger,
+        stdout_stream=out_buf,
+        stderr_stream=err_buf,
+    )
+    assert len(isolated_logger.handlers) == 2
+
+    isolated_logger.info("Starting cycle cleanly")
+    isolated_logger.warning("Transient HTTP 429 retry")
+    isolated_logger.error("Permanent failure occurred")
+    isolated_logger.critical("Fatal error occurred")
+
+    out_text = out_buf.getvalue()
+    err_text = err_buf.getvalue()
+    assert "INFO     | airpulse.test.cli_logging | Starting cycle cleanly" in out_text
+    assert "WARNING  | airpulse.test.cli_logging | Transient HTTP 429 retry" in out_text
+    assert "ERROR" not in out_text
+    assert "CRITICAL" not in out_text
+    assert "ERROR    | airpulse.test.cli_logging | Permanent failure occurred" in err_text
+    assert "CRITICAL | airpulse.test.cli_logging | Fatal error occurred" in err_text
+    assert "INFO" not in err_text
+    assert "WARNING" not in err_text
+
+    # Verify CLI cycle summary still prints cleanly to stdout
+    fake = _FakeOrchestrator()
+    exit_code = cli_main(["--source", "openaq", "--zone", "hebbal"], orchestrator=fake)
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    assert "AirPulse Ingestion Cycle | run_id=fake-run-1" in captured.out

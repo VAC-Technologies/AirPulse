@@ -422,9 +422,12 @@ class IngestionOrchestrator:
                             "window may be truncated."
                         )
 
-                    new_records, new_keys, skipped = self.bronze_storage.filter_new_records(
-                        projected_records
-                    )
+                    if projected_records:
+                        new_records, new_keys, skipped = self.bronze_storage.filter_new_records(
+                            projected_records
+                        )
+                    else:
+                        new_records, new_keys, skipped = [], [], 0
                     acc["duplicates_skipped"] += skipped  # type: ignore[operator]
 
                     if new_records:

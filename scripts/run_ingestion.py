@@ -120,21 +120,66 @@ def _resolve_zones(raw_zones: Sequence[str] | None):
     return tuple(deduped)
 
 
+class _BelowErrorFilter(logging.Filter):
+    """Allow DEBUG, INFO, and WARNING records while routing ERROR+ to stderr."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.levelno < logging.ERROR
+
+
+def configure_cli_logging(
+    level: int,
+    *,
+    target_logger: logging.Logger | None = None,
+    stdout_stream=None,
+    stderr_stream=None,
+) -> logging.Logger:
+    """Configure CLI logging with INFO/WARNING on stdout and ERROR/CRITICAL on stderr."""
+    logger = target_logger or logging.getLogger()
+    logger.setLevel(level)
+
+    # Preserve non-AirPulse handlers (including pytest LogCaptureHandler) and avoid duplicates.
+    logger.handlers = [
+        h
+        for h in logger.handlers
+        if not getattr(h, "_airpulse_cli_handler", False)
+    ]
+
+    formatter = logging.Formatter("%(asctime)s | %(levelname)-8s | %(name)s | %(message)s")
+
+    out_handler = logging.StreamHandler(stdout_stream if stdout_stream is not None else sys.stdout)
+    out_handler.setLevel(level)
+    out_handler.addFilter(_BelowErrorFilter())
+    out_handler.setFormatter(formatter)
+    out_handler._airpulse_cli_handler = True  # type: ignore[attr-defined]
+
+    err_handler = logging.StreamHandler(stderr_stream if stderr_stream is not None else sys.stderr)
+    err_handler.setLevel(logging.ERROR)
+    err_handler.setFormatter(formatter)
+    err_handler._airpulse_cli_handler = True  # type: ignore[attr-defined]
+
+    logger.addHandler(out_handler)
+    logger.addHandler(err_handler)
+    return logger
+
+
 def print_cycle_summary(summary: IngestionCycleSummary) -> None:
     """Print a concise human-readable execution summary without secrets."""
     print(
         f"AirPulse Ingestion Cycle | run_id={summary.run_id} | "
-        f"status={summary.status.value} | duration={summary.duration_seconds:.3f}s"
+        f"status={summary.status.value} | duration={summary.duration_seconds:.3f}s",
+        flush=True,
     )
     for source_name, src in summary.sources.items():
         print(
             f"  - {source_name:22s} | status={src.status.value:15s} | "
             f"zones(ok/part/fail)={src.zones_succeeded}/{src.zones_partial}/{src.zones_failed} | "
             f"fetched={src.total_records_fetched} | written={src.total_records_written} | "
-            f"skipped={src.total_duplicates_skipped}"
+            f"skipped={src.total_duplicates_skipped}",
+            flush=True,
         )
         if src.error is not None:
-            print(f"    error: {src.error.error_type}: {src.error.message}")
+            print(f"    error: {src.error.error_type}: {src.error.message}", flush=True)
 
 
 def main(
@@ -151,10 +196,7 @@ def main(
     if args.max_cycles is not None and args.max_cycles <= 0:
         parser.error("--max-cycles must be a positive integer.")
 
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
-    )
+    configure_cli_logging(logging.DEBUG if args.verbose else logging.INFO)
 
     settings = get_settings()
     sources = _resolve_sources(args.source)
