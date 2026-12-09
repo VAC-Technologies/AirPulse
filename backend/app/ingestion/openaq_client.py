@@ -11,6 +11,7 @@ overlapping time windows with timestamp-based deduplication rather than relying
 solely on `/latest`.
 """
 
+from contextlib import AbstractContextManager
 from datetime import datetime, timezone
 import logging
 from typing import Any
@@ -19,7 +20,12 @@ import httpx
 
 from backend.app.config import Settings, get_settings
 from backend.app.config.zones import Zone
-from backend.app.ingestion.http_client import parse_timestamp, perform_get_json, utc_now
+from backend.app.ingestion.http_client import (
+    managed_http_session,
+    parse_timestamp,
+    perform_get_json,
+    utc_now,
+)
 from backend.app.ingestion.schemas import (
     APIErrorInfo,
     DataClassification,
@@ -128,6 +134,20 @@ class OpenAQClient:
             read_timeout if read_timeout is not None else resolved_settings.http_read_timeout
         )
         self._http_client = http_client
+
+    def session(self) -> AbstractContextManager[httpx.Client]:
+        """Borrow or open a pooled httpx.Client session for multi-request batches."""
+        return managed_http_session(
+            self,
+            connect_timeout=self._connect_timeout,
+            read_timeout=self._read_timeout,
+        )
+
+    def close(self) -> None:
+        """Close an explicitly managed httpx.Client if open."""
+        if self._http_client is not None:
+            self._http_client.close()
+            self._http_client = None
 
     @property
     def is_configured(self) -> bool:

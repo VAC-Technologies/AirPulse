@@ -68,6 +68,18 @@ def _parse_positive_float(env_name: str, default: float) -> float:
     return parsed if parsed > 0.0 else default
 
 
+def _parse_non_negative_float(env_name: str, default: float) -> float:
+    """Parse a non-negative float environment variable, falling back to default."""
+    raw = os.getenv(env_name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        parsed = float(raw.strip())
+    except ValueError:
+        return default
+    return parsed if parsed >= 0.0 else default
+
+
 def _parse_positive_int_tuple(env_name: str, default: tuple[int, ...]) -> tuple[int, ...]:
     """Parse a comma-separated tuple of positive integers, falling back to default."""
     raw = os.getenv(env_name)
@@ -117,11 +129,19 @@ class Settings:
     http_connect_timeout: float = 5.0
     http_read_timeout: float = 15.0
     ingestion_interval_minutes: int = 15
+    openaq_interval_minutes: int = 30
+    openmeteo_weather_interval_minutes: int = 60
+    openmeteo_air_quality_interval_minutes: int = 60
+    medallion_interval_minutes: int = 60
     ingestion_overlap_minutes: int = 60
     ingestion_lookback_hours: int = 24
     ingestion_max_retries: int = 3
     ingestion_retry_backoff_seconds: float = 1.0
+    ingestion_max_retry_delay_seconds: float = 60.0
+    ingestion_retry_jitter_ratio: float = 0.2
+    openaq_request_pace_seconds: float = 0.25
     bronze_data_dir: str = "data/bronze"
+    bronze_max_seen_keys: int = 250_000
     openaq_coverage_radius_km: float = 10.0
     forecast_horizon_hours: int = 3
     feature_lag_hours: tuple[int, ...] = DEFAULT_FEATURE_LAG_HOURS
@@ -130,6 +150,8 @@ class Settings:
     weather_source_priority: tuple[str, ...] = DEFAULT_WEATHER_SOURCE_PRIORITY
     eda_output_dir: str = "data/gold/eda"
     features_output_dir: str = "data/gold/features"
+    monitoring_output_dir: str = "data/gold/monitoring"
+    process_lock_dir: str = "data/bronze/_state/locks"
 
     @property
     def has_openaq_api_key(self) -> bool:
@@ -159,6 +181,16 @@ def get_settings() -> Settings:
             DEFAULT_OPENMETEO_AIR_QUALITY_BASE_URL,
         ).rstrip("/"),
         ingestion_interval_minutes=_parse_positive_int("INGESTION_INTERVAL_MINUTES", 15),
+        openaq_interval_minutes=_parse_positive_int("OPENAQ_INTERVAL_MINUTES", 30),
+        openmeteo_weather_interval_minutes=_parse_positive_int(
+            "OPENMETEO_WEATHER_INTERVAL_MINUTES",
+            60,
+        ),
+        openmeteo_air_quality_interval_minutes=_parse_positive_int(
+            "OPENMETEO_AIR_QUALITY_INTERVAL_MINUTES",
+            60,
+        ),
+        medallion_interval_minutes=_parse_positive_int("MEDALLION_INTERVAL_MINUTES", 60),
         ingestion_overlap_minutes=_parse_non_negative_int("INGESTION_OVERLAP_MINUTES", 60),
         ingestion_lookback_hours=_parse_positive_int("INGESTION_LOOKBACK_HOURS", 24),
         ingestion_max_retries=_parse_non_negative_int("INGESTION_MAX_RETRIES", 3),
@@ -166,7 +198,20 @@ def get_settings() -> Settings:
             "INGESTION_RETRY_BACKOFF_SECONDS",
             1.0,
         ),
+        ingestion_max_retry_delay_seconds=_parse_positive_float(
+            "INGESTION_MAX_RETRY_DELAY_SECONDS",
+            60.0,
+        ),
+        ingestion_retry_jitter_ratio=min(
+            1.0,
+            _parse_non_negative_float("INGESTION_RETRY_JITTER_RATIO", 0.2),
+        ),
+        openaq_request_pace_seconds=_parse_non_negative_float(
+            "OPENAQ_REQUEST_PACE_SECONDS",
+            0.25,
+        ),
         bronze_data_dir=os.getenv("BRONZE_DATA_DIR", "data/bronze").strip() or "data/bronze",
+        bronze_max_seen_keys=_parse_positive_int("BRONZE_MAX_SEEN_KEYS", 250_000),
         openaq_coverage_radius_km=_parse_positive_float("OPENAQ_COVERAGE_RADIUS_KM", 10.0),
         forecast_horizon_hours=_parse_positive_int("FORECAST_HORIZON_HOURS", 3),
         feature_lag_hours=_parse_positive_int_tuple(
@@ -186,6 +231,14 @@ def get_settings() -> Settings:
         features_output_dir=(
             os.getenv("FEATURES_OUTPUT_DIR", "data/gold/features").strip()
             or "data/gold/features"
+        ),
+        monitoring_output_dir=(
+            os.getenv("MONITORING_OUTPUT_DIR", "data/gold/monitoring").strip()
+            or "data/gold/monitoring"
+        ),
+        process_lock_dir=(
+            os.getenv("PROCESS_LOCK_DIR", "data/bronze/_state/locks").strip()
+            or "data/bronze/_state/locks"
         ),
     )
 

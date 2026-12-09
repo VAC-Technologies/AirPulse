@@ -31,6 +31,7 @@ class APIErrorInfo(BaseModel):
     error_type: str
     message: str
     status_code: int | None = None
+    retry_after_seconds: float | None = None
 
 
 class NormalizedRecord(BaseModel):
@@ -201,6 +202,9 @@ class ZoneIngestionSummary(BaseModel):
     records_written: int = 0
     duplicates_skipped: int = 0
     attempts: int = 1
+    http_429_count: int = 0
+    http_error_count: int = 0
+    retry_count: int = 0
     bronze_file: str | None = None
     error: APIErrorInfo | None = None
     limitations: list[str] = Field(default_factory=list)
@@ -221,6 +225,11 @@ class SourceIngestionSummary(BaseModel):
     total_records_fetched: int = 0
     total_records_written: int = 0
     total_duplicates_skipped: int = 0
+    unique_sensors_fetched: int = 0
+    sensor_cache_hits: int = 0
+    http_429_count: int = 0
+    http_error_count: int = 0
+    retry_count: int = 0
     zone_summaries: list[ZoneIngestionSummary] = Field(default_factory=list)
     error: APIErrorInfo | None = None
     limitations: list[str] = Field(default_factory=list)

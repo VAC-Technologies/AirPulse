@@ -417,13 +417,23 @@ Configure M2 behavior in `.env` (see `.env.example`):
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `INGESTION_INTERVAL_MINUTES` | `15` | Scheduler repeat interval in minutes |
+| `INGESTION_INTERVAL_MINUTES` | `15` | Combined-cycle scheduler fallback interval in minutes |
+| `OPENAQ_INTERVAL_MINUTES` | `30` | Default scheduler interval when running OpenAQ ingestion alone |
+| `OPENMETEO_WEATHER_INTERVAL_MINUTES` | `60` | Default scheduler interval when running Open-Meteo weather alone |
+| `OPENMETEO_AIR_QUALITY_INTERVAL_MINUTES` | `60` | Default scheduler interval when running Open-Meteo air quality alone |
+| `MEDALLION_INTERVAL_MINUTES` | `60` | Default scheduler interval for `run_medallion.py --schedule` |
 | `INGESTION_OVERLAP_MINUTES` | `60` | OpenAQ incremental overlap window in minutes |
 | `INGESTION_LOOKBACK_HOURS` | `24` | Initial OpenAQ lookback when no sensor watermark exists |
 | `INGESTION_MAX_RETRIES` | `3` | Retry attempts on transient network/5xx/429 errors |
 | `INGESTION_RETRY_BACKOFF_SECONDS` | `1.0` | Exponential backoff base delay (`base * 2^attempt`) |
+| `INGESTION_MAX_RETRY_DELAY_SECONDS` | `60.0` | Maximum retry backoff cap (including `Retry-After`) |
+| `INGESTION_RETRY_JITTER_RATIO` | `0.2` | Symmetric random jitter ratio around backoff delay |
+| `OPENAQ_REQUEST_PACE_SECONDS` | `0.25` | Polite delay in seconds between unique OpenAQ sensor fetches |
 | `BRONZE_DATA_DIR` | `data/bronze` | Root directory for raw Bronze JSON storage |
+| `BRONZE_MAX_SEEN_KEYS` | `250000` | Maximum rolling OpenAQ dedup keys retained in Bronze state |
 | `OPENAQ_COVERAGE_RADIUS_KM` | `10.0` | Maximum distance (km) to associate a station with a zone |
+| `MONITORING_OUTPUT_DIR` | `data/gold/monitoring` | Output directory for collection health JSON & Markdown reports |
+| `PROCESS_LOCK_DIR` | `data/bronze/_state/locks` | Directory for cross-process advisory lock files |
 
 ### 11.4 Running One Ingestion Cycle & Starting the Scheduler
 
@@ -560,7 +570,50 @@ Default outputs are written under `data/gold/eda/` and `data/gold/features/` (bo
 
 ---
 
-## 14. Planned Development Milestones
+## 14. Pre-Collection Reliability & Collection Health Monitoring
+
+Before running multi-week (14–30 day) historical collection, AirPulse includes shared-sensor caching, safe watermark synchronization, connection pooling, payload deduplication, cross-process locks, and read-only collection health monitoring.
+
+### 14.1 OpenAQ Shared-Sensor Caching & Watermark Correctness
+
+- **Cycle-Level Caching:** Many Bengaluru OpenAQ stations fall within `10 km` of multiple target zones (e.g., 10 stations / 92 sensors previously produced 402 zone-sensor queries per cycle). `IngestionOrchestrator` resolves station sensor lists once per station and fetches each unique `sensor_id` **once per cycle**, projecting eligible measurements across all matching zones while preserving zone provenance in Bronze envelopes.
+- **Deferred Shared Watermarks (`zone_sensor_watermarks` + `sensor_watermarks`):** Query windows `[watermark - overlap, now]` are computed across all matching zones **before** any Bronze writes execute. Zone projection deduplication keys are persisted incrementally, while watermarks advance **only after all intended zone projections for that sensor succeed**, preventing one zone's write from starving subsequent zones or skipping delayed measurements after partial failures. Existing legacy `sensor_watermarks` remain backward-compatible.
+
+### 14.2 HTTP Pooling, Rate-Limit Handling & Duplicate Reduction
+
+- **Connection Pooling:** Provider clients expose `.session()` context managers backed by `create_http_client(..., verify=True)`, reusing a pooled `httpx.Client` per cycle/provider with strict TLS verification always enabled.
+- **HTTP 429 & Backoff:** `execute_with_retry()` honors HTTP `Retry-After` headers (seconds or HTTP-date), applies bounded exponential backoff with configurable jitter (`INGESTION_RETRY_JITTER_RATIO`, capped by `INGESTION_MAX_RETRY_DELAY_SECONDS`), sleeps `OPENAQ_REQUEST_PACE_SECONDS` between unique sensor calls, and never retries permanent client errors (`400`, `401`, `403`, `404`). Cycle HTTP `429`/error/retry metrics are logged under `data/bronze/_state/run_logs/`.
+- **Open-Meteo Payload Hash Deduplication:** `compute_forecast_payload_hash()` hashes canonical hourly coordinates, timezone, units, timestamps, and values (ignoring volatile `generationtime_ms`). Identical Open-Meteo responses skip duplicate Bronze writes across restarts (`forecast_payload_hashes` in `_state/ingestion_state.json`), while any revised forecast writes a new Bronze file and updates Silver cleanly.
+
+### 14.3 Independent Scheduling, Cross-Process Locks & Crash Recovery
+
+Recommended starting operational intervals:
+
+| Job | Recommended Interval | Command |
+|---|---|---|
+| OpenAQ ground ingestion | 30 minutes | `python scripts/run_ingestion.py --source openaq --schedule` |
+| Open-Meteo weather | 60 minutes | `python scripts/run_ingestion.py --source openmeteo_weather --schedule` |
+| Open-Meteo air quality | 60 minutes | `python scripts/run_ingestion.py --source openmeteo_air_quality --schedule` |
+| Medallion processing | 60 minutes | `python scripts/run_medallion.py --schedule` |
+| Feature generation | Daily | `python scripts/build_features.py --drop-missing-target` |
+| Collection health report | Daily | `python scripts/report_collection_health.py` |
+
+- **Cross-Process & SQLite Reliability:** Per-provider (`ingestion_<source>.lock`), state (`ingestion_state.lock`), and Medallion (`medallion.lock`) locks use persistent OS kernel advisory lock files (`msvcrt.locking` on Windows, `fcntl.flock` on POSIX) that are never unlinked on release. In `scripts/run_ingestion.py --schedule`, provider locks stay held across the entire scheduled CLI lifetime (all cycles) and release cleanly on normal shutdown or unhandled exceptions; direct programmatic calls to `IngestionOrchestrator.run_cycle()` do not acquire CLI provider locks, preventing nested lock deadlocks. If a process terminates abruptly, the OS releases its advisory lock so subsequent runs recover cleanly without treating stale metadata as active lock proof. File-backed SQLite connections configure `PRAGMA busy_timeout=10000` and `WAL` mode while preserving PostgreSQL compatibility.
+- **Graceful Shutdown:** Scheduler loops intercept `SIGINT`/`SIGTERM` and stop cleanly between sensors/zones (`stop_event`) without corrupting watermarks.
+
+### 14.4 Collection Health Monitoring Report (`scripts/report_collection_health.py`)
+
+Generates a read-only snapshot under `MONITORING_OUTPUT_DIR` (`data/gold/monitoring/collection_health_<timestamp>.{json,md}`):
+
+```powershell
+python scripts/report_collection_health.py
+```
+
+Reports Bronze/Silver/Gold volume, UTC observation & ingestion freshness, hourly gaps and longest missing streaks, reliability metrics from persisted run logs (`None` when historical logs are unavailable), 3-hour forecasting target yield, and **strictly separates `ground_observation` (`openaq`) from `model_forecast` (`openmeteo_*`) coverage** — distinguishing zones with at least one ground-observation $PM_{2.5}$ hour from zones that actually produce non-null `target_pm2_5_3h` rows, while flagging uncovered zones (e.g., zones lacking a nearby active $PM_{2.5}$ station such as Whitefield).
+
+---
+
+## 15. Planned Development Milestones
 
 | Milestone | Scope | Status |
 | :--- | :--- | :--- |

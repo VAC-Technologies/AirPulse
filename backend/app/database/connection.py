@@ -19,12 +19,26 @@ def normalize_database_url(database_url: str) -> str:
     return cleaned
 
 
+def _is_file_backed_sqlite(database_url: str) -> bool:
+    cleaned = database_url.strip().lower()
+    if not cleaned.startswith("sqlite"):
+        return False
+    if cleaned in ("sqlite://", "sqlite:///:memory:"):
+        return False
+    return "mode=memory" not in cleaned
+
+
 def create_db_engine(database_url: str | None = None, *, echo: bool = False) -> Engine:
     """Create a SQLAlchemy Engine configured for SQLite or PostgreSQL."""
     resolved_url = normalize_database_url(database_url or get_settings().database_url)
     is_sqlite = resolved_url.startswith("sqlite")
+    is_file_sqlite = _is_file_backed_sqlite(resolved_url)
 
-    connect_args = {"check_same_thread": False} if is_sqlite else {}
+    connect_args = (
+        {"check_same_thread": False, "timeout": 10.0}
+        if is_sqlite
+        else {}
+    )
     engine_kwargs: dict[str, object] = {
         "echo": echo,
         "future": True,
@@ -40,6 +54,10 @@ def create_db_engine(database_url: str | None = None, *, echo: bool = False) -> 
         def _set_sqlite_pragmas(dbapi_connection, _connection_record) -> None:
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA busy_timeout=10000")
+            if is_file_sqlite:
+                cursor.execute("PRAGMA journal_mode=WAL")
+                cursor.execute("PRAGMA synchronous=NORMAL")
             cursor.close()
 
     return engine

@@ -1,11 +1,13 @@
 """Open-Meteo Weather Forecast API client for AirPulse."""
 
 from collections.abc import Sequence
+from contextlib import AbstractContextManager
 
 import httpx
 
 from backend.app.config import Settings, get_settings
 from backend.app.config.zones import Zone
+from backend.app.ingestion.http_client import managed_http_session
 from backend.app.ingestion.openmeteo_common import (
     fetch_for_zones,
     fetch_openmeteo_hourly_for_zone,
@@ -45,6 +47,20 @@ class OpenMeteoWeatherClient:
         )
         self._http_client = http_client
 
+    def session(self) -> AbstractContextManager[httpx.Client]:
+        """Borrow or open a pooled httpx.Client session for batch zone fetches."""
+        return managed_http_session(
+            self,
+            connect_timeout=self._connect_timeout,
+            read_timeout=self._read_timeout,
+        )
+
+    def close(self) -> None:
+        """Close the active httpx.Client if present."""
+        if self._http_client is not None:
+            self._http_client.close()
+            self._http_client = None
+
     def fetch_zone_weather(
         self,
         zone: Zone,
@@ -73,11 +89,12 @@ class OpenMeteoWeatherClient:
         forecast_days: int = 1,
     ) -> dict[str, NormalizedFetchResult]:
         """Fetch hourly meteorological forecast variables across multiple Bengaluru zones."""
-        return fetch_for_zones(
-            lambda zone: self.fetch_zone_weather(
-                zone,
-                variables=variables,
-                forecast_days=forecast_days,
-            ),
-            zones=zones,
-        )
+        with self.session():
+            return fetch_for_zones(
+                lambda zone: self.fetch_zone_weather(
+                    zone,
+                    variables=variables,
+                    forecast_days=forecast_days,
+                ),
+                zones=zones,
+            )

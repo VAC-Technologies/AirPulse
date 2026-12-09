@@ -13,6 +13,7 @@ Examples:
 
 import argparse
 from collections.abc import Sequence
+from contextlib import ExitStack
 import logging
 from pathlib import Path
 import sys
@@ -21,10 +22,14 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from backend.app.common.locks import CrossProcessLock, ProcessLockError  # noqa: E402
 from backend.app.config import get_settings  # noqa: E402
 from backend.app.config.zones import ZONES_BY_ID, get_all_zones, get_zone_by_id  # noqa: E402
 from backend.app.ingestion.orchestrator import IngestionOrchestrator, VALID_SOURCES  # noqa: E402
-from backend.app.ingestion.scheduler import IngestionScheduler  # noqa: E402
+from backend.app.ingestion.scheduler import (  # noqa: E402
+    IngestionScheduler,
+    resolve_schedule_interval_seconds,
+)
 from backend.app.ingestion.schemas import IngestionCycleSummary, IngestionTaskStatus  # noqa: E402
 
 
@@ -63,13 +68,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--interval-minutes",
         type=int,
         default=None,
-        help="Override the scheduler interval in minutes (default: INGESTION_INTERVAL_MINUTES=15).",
+        help=(
+            "Override the scheduler interval in minutes (defaults: openaq=30m, "
+            "openmeteo_weather=60m, openmeteo_air_quality=60m, all=15m)."
+        ),
     )
     parser.add_argument(
         "--max-cycles",
         type=int,
         default=None,
         help="Optional maximum number of cycles to execute in --schedule mode.",
+    )
+    parser.add_argument(
+        "--lock-timeout-seconds",
+        type=float,
+        default=0.0,
+        help="Seconds to wait for an active cross-process lock before failing (default: 0.0).",
     )
     parser.add_argument(
         "--strict",
@@ -147,33 +161,50 @@ def main(
     zones = _resolve_zones(args.zone)
     active_orchestrator = orchestrator or IngestionOrchestrator(settings=settings)
 
-    if args.schedule:
-        interval_seconds = (
-            float(args.interval_minutes * 60)
-            if args.interval_minutes is not None
-            else float(settings.ingestion_interval_minutes * 60)
-        )
-        scheduler = IngestionScheduler(
-            orchestrator=active_orchestrator,
-            settings=settings,
-            interval_seconds=interval_seconds,
-        )
-        scheduler.run_forever(
-            sources=sources,
-            zones=zones,
-            run_immediately=True,
-            max_cycles=args.max_cycles,
-        )
+    with ExitStack() as stack:
+        if orchestrator is None:
+            lock_dir = Path(settings.process_lock_dir)
+            try:
+                for src in sorted(sources):
+                    stack.enter_context(
+                        CrossProcessLock(
+                            lock_dir / f"ingestion_{src}.lock",
+                            operation=f"ingestion:{src}",
+                            timeout_seconds=args.lock_timeout_seconds,
+                        )
+                    )
+            except ProcessLockError as exc:
+                logging.error("%s", exc)
+                print(f"Lock conflict: {exc}", file=sys.stderr)
+                return 2
+
+        if args.schedule:
+            interval_seconds = resolve_schedule_interval_seconds(
+                sources,
+                settings,
+                override_minutes=args.interval_minutes,
+            )
+            scheduler = IngestionScheduler(
+                orchestrator=active_orchestrator,
+                settings=settings,
+                interval_seconds=interval_seconds,
+            )
+            scheduler.run_forever(
+                sources=sources,
+                zones=zones,
+                run_immediately=True,
+                max_cycles=args.max_cycles,
+            )
+            return 0
+
+        summary = active_orchestrator.run_cycle(sources=sources, zones=zones)
+        print_cycle_summary(summary)
+
+        if summary.status == IngestionTaskStatus.FAILED:
+            return 1
+        if args.strict and summary.status == IngestionTaskStatus.PARTIAL_SUCCESS:
+            return 1
         return 0
-
-    summary = active_orchestrator.run_cycle(sources=sources, zones=zones)
-    print_cycle_summary(summary)
-
-    if summary.status == IngestionTaskStatus.FAILED:
-        return 1
-    if args.strict and summary.status == IngestionTaskStatus.PARTIAL_SUCCESS:
-        return 1
-    return 0
 
 
 if __name__ == "__main__":

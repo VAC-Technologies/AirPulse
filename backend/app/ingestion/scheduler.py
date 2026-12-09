@@ -1,6 +1,7 @@
 """Lightweight, overlap-safe local scheduler for AirPulse Milestone 2 ingestion."""
 
 from collections.abc import Sequence
+import inspect
 import logging
 import signal
 import threading
@@ -10,7 +11,7 @@ import uuid
 from backend.app.config import Settings, get_settings
 from backend.app.config.zones import Zone
 from backend.app.ingestion.http_client import utc_now
-from backend.app.ingestion.orchestrator import IngestionOrchestrator
+from backend.app.ingestion.orchestrator import IngestionOrchestrator, VALID_SOURCES
 from backend.app.ingestion.schemas import (
     IngestionCycleSummary,
     IngestionTaskStatus,
@@ -20,6 +21,30 @@ logger = logging.getLogger(__name__)
 
 _SINGLETON_LOCK = threading.Lock()
 _SCHEDULER_INSTANCE: "IngestionScheduler | None" = None
+
+
+def resolve_provider_interval_minutes(source: str, settings: Settings) -> int:
+    """Return configured execution interval in minutes for an ingestion provider."""
+    mapping = {
+        "openaq": settings.openaq_interval_minutes,
+        "openmeteo_weather": settings.openmeteo_weather_interval_minutes,
+        "openmeteo_air_quality": settings.openmeteo_air_quality_interval_minutes,
+    }
+    return mapping.get(source, settings.ingestion_interval_minutes)
+
+
+def resolve_schedule_interval_seconds(
+    sources: Sequence[str] | None,
+    settings: Settings,
+    *,
+    override_minutes: int | None = None,
+) -> float:
+    """Resolve schedule cadence in seconds, honoring explicit overrides and provider defaults."""
+    if override_minutes is not None:
+        return float(override_minutes * 60)
+    if sources is not None and len(sources) == 1:
+        return float(resolve_provider_interval_minutes(sources[0], settings) * 60)
+    return float(settings.ingestion_interval_minutes * 60)
 
 
 class IngestionScheduler:
@@ -83,7 +108,11 @@ class IngestionScheduler:
         t0 = time.monotonic()
         try:
             logger.info("Scheduled ingestion job started.")
-            summary = self.orchestrator.run_cycle(sources=sources, zones=zones)
+            run_sig = inspect.signature(self.orchestrator.run_cycle)
+            kwargs: dict[str, object] = {"sources": sources, "zones": zones}
+            if "stop_event" in run_sig.parameters:
+                kwargs["stop_event"] = self._stop_event
+            summary = self.orchestrator.run_cycle(**kwargs)  # type: ignore[arg-type]
             logger.info(
                 "Scheduled ingestion job finished (run_id=%s, status=%s, duration=%.3fs).",
                 summary.run_id,
