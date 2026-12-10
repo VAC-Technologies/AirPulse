@@ -10,8 +10,8 @@
 
 **AirPulse** is a Data Engineering and MLOps platform designed to collect air quality and meteorological data for selected areas of Bengaluru, process it through a structured multi-layer data pipeline, and forecast particulate matter ($PM_{2.5}$) pollution levels using machine learning.
 
-> **Current Project Status (Milestone 6 — MLflow Experiment Tracking Implemented; Data Collection Ongoing):**
-> Milestones 0–6 are implemented: FastAPI `/health`, OpenAQ v3 & Open-Meteo clients, automated Bronze ingestion, the Bronze → Silver → Gold database pipeline, Gold Exploratory Data Analysis (`scripts/run_eda.py`), leakage-free 3-hour $PM_{2.5}$ features (`scripts/build_features.py`), the M5 PM2.5 forecasting pipeline (`backend/app/models/`, `scripts/train_models.py`, `scripts/predict_pm25.py`), and local MLflow experiment tracking (`scripts/track_experiments.py` — see [docs/M6_MLFLOW.md](docs/M6_MLFLOW.md)). Automated collection is running to accumulate multi-week history before final benchmarking; drift monitoring and Streamlit remain planned.
+> **Current Project Status (Milestone 7 — Model Monitoring Implemented; Data Collection Ongoing):**
+> Milestones 0–7 are implemented: FastAPI `/health`, OpenAQ v3 & Open-Meteo clients, automated Bronze ingestion, the Bronze → Silver → Gold database pipeline, Gold Exploratory Data Analysis (`scripts/run_eda.py`), leakage-free 3-hour $PM_{2.5}$ features (`scripts/build_features.py`), the M5 PM2.5 forecasting pipeline (`backend/app/models/`, `scripts/train_models.py`, `scripts/predict_pm25.py`), local MLflow experiment tracking (`scripts/track_experiments.py`), and M7 model monitoring (`backend/app/monitoring/`, `scripts/run_monitoring.py` — see [docs/M7_MODEL_MONITORING.md](docs/M7_MODEL_MONITORING.md)). FastAPI serving endpoints and Streamlit dashboard remain planned for M8+.
 
 ### Target Bengaluru Zones
 
@@ -642,7 +642,18 @@ python scripts/track_experiments.py runs --limit 20
 
 ---
 
-## 17. Planned Development Milestones
+## 17. Model Monitoring (Milestone 7)
+
+Milestone 7 adds reusable, source-isolated model monitoring (`backend/app/monitoring/`, `scripts/run_monitoring.py`) covering input data quality, PSI covariate drift, prediction output validity/distribution, saved artifact health, and data sufficiency. See [docs/M7_MODEL_MONITORING.md](docs/M7_MODEL_MONITORING.md) for methodology, thresholds, and integration contracts for FastAPI/Streamlit.
+
+```powershell
+python scripts/run_monitoring.py --from-db
+python scripts/run_monitoring.py --history --limit 10
+```
+
+---
+
+## 18. Planned Development Milestones
 
 | Milestone | Scope | Status |
 | :--- | :--- | :--- |
@@ -653,7 +664,8 @@ python scripts/track_experiments.py runs --limit 20
 | **M4** | Gold Exploratory Data Analysis and leakage-free 3h $PM_{2.5}$ feature engineering | Completed |
 | **M5** | Baseline & $PM_{2.5}$ forecasting MVP, chronological embargo evaluation, artifacts & predictor ([M5 Docs](docs/M5_FORECASTING.md)) | Completed (data collection ongoing) |
 | **M6** | Local MLflow experiment tracking for source-separated models ([M6 Docs](docs/M6_MLFLOW.md)) | Completed |
-| **M7** | Drift detection, performance monitoring, prediction API endpoints, Streamlit dashboard & deployment | Planned |
+| **M7** | Model monitoring: data quality, PSI drift, prediction health & artifact checks ([M7 Docs](docs/M7_MODEL_MONITORING.md)) | Completed |
+| **M8+** | FastAPI prediction/monitoring endpoints, interactive Streamlit dashboard, Docker & deployment | Planned |
 
 ---
 

@@ -159,6 +159,12 @@ class Settings:
     mlflow_tracking_uri: str = "sqlite:///mlflow/mlflow.db"
     mlflow_artifact_dir: str = "mlflow/artifacts"
     mlflow_experiment_prefix: str = "airpulse_pm25_3h"
+    model_monitoring_dir: str = "data/gold/monitoring/model_monitoring"
+    monitoring_drift_psi_warning: float = 0.1
+    monitoring_drift_psi_critical: float = 0.25
+    monitoring_min_drift_ref_samples: int = 30
+    monitoring_min_drift_curr_samples: int = 20
+    monitoring_staleness_hours: float = 6.0
     process_lock_dir: str = "data/bronze/_state/locks"
 
     @property
@@ -263,6 +269,33 @@ def get_settings() -> Settings:
         mlflow_experiment_prefix=(
             os.getenv("MLFLOW_EXPERIMENT_PREFIX", "airpulse_pm25_3h").strip()
             or "airpulse_pm25_3h"
+        ),
+        model_monitoring_dir=(
+            os.getenv(
+                "MODEL_MONITORING_DIR",
+                "data/gold/monitoring/model_monitoring",
+            ).strip()
+            or "data/gold/monitoring/model_monitoring"
+        ),
+        monitoring_drift_psi_warning=_parse_positive_float(
+            "MONITORING_DRIFT_PSI_WARNING",
+            0.1,
+        ),
+        monitoring_drift_psi_critical=_parse_positive_float(
+            "MONITORING_DRIFT_PSI_CRITICAL",
+            0.25,
+        ),
+        monitoring_min_drift_ref_samples=_parse_positive_int(
+            "MONITORING_MIN_DRIFT_REF_SAMPLES",
+            30,
+        ),
+        monitoring_min_drift_curr_samples=_parse_positive_int(
+            "MONITORING_MIN_DRIFT_CURR_SAMPLES",
+            20,
+        ),
+        monitoring_staleness_hours=_parse_positive_float(
+            "MONITORING_STALENESS_HOURS",
+            6.0,
         ),
         process_lock_dir=(
             os.getenv("PROCESS_LOCK_DIR", "data/bronze/_state/locks").strip()
