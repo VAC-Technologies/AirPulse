@@ -20,6 +20,12 @@ DEFAULT_OPENMETEO_AIR_QUALITY_BASE_URL = "https://air-quality-api.open-meteo.com
 DEFAULT_FEATURE_LAG_HOURS: tuple[int, ...] = (1, 2, 3, 6, 12)
 DEFAULT_FEATURE_ROLLING_WINDOWS: tuple[int, ...] = (3, 6, 12)
 DEFAULT_WEATHER_SOURCE_PRIORITY: tuple[str, ...] = ("openmeteo_weather",)
+DEFAULT_API_CORS_ORIGINS: tuple[str, ...] = (
+    "http://localhost:8501",
+    "http://127.0.0.1:8501",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+)
 
 
 def _normalize_optional_secret(raw_value: str | None, placeholder: str) -> str | None:
@@ -165,6 +171,7 @@ class Settings:
     monitoring_min_drift_ref_samples: int = 30
     monitoring_min_drift_curr_samples: int = 20
     monitoring_staleness_hours: float = 6.0
+    api_cors_origins: tuple[str, ...] = DEFAULT_API_CORS_ORIGINS
     process_lock_dir: str = "data/bronze/_state/locks"
 
     @property
@@ -296,6 +303,10 @@ def get_settings() -> Settings:
         monitoring_staleness_hours=_parse_positive_float(
             "MONITORING_STALENESS_HOURS",
             6.0,
+        ),
+        api_cors_origins=_parse_str_tuple(
+            "API_CORS_ORIGINS",
+            DEFAULT_API_CORS_ORIGINS,
         ),
         process_lock_dir=(
             os.getenv("PROCESS_LOCK_DIR", "data/bronze/_state/locks").strip()
