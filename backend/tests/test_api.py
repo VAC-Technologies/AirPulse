@@ -192,6 +192,18 @@ def test_zones_and_data_coverage_endpoints(tmp_path: Path) -> None:
     assert cov["sources"]["model_forecast"]["total_pm25_rows"] == 0
     assert len(cov["weather_coverage"]["sources"]) == 1
 
+    r_obs = client.get("/api/v1/data/observations", params={"zone_id": "central_bengaluru"})
+    assert r_obs.status_code == 200
+    obs_data = r_obs.json()
+    assert obs_data["zone_filter"] == "central_bengaluru"
+    assert obs_data["sources"]["ground_observation"]["latest_by_zone"]["central_bengaluru"]["pm2_5"]["avg_value"] is not None
+    assert obs_data["sources"]["model_forecast"]["latest_by_zone"]["central_bengaluru"]["pm2_5"] is None
+    assert len(obs_data["weather_latest_by_zone"]["central_bengaluru"]) == 1
+
+    assert client.get("/api/v1/data/observations", params={"zone_id": "invalid_zone"}).status_code == 400
+    assert client.get("/api/v1/data/observations", params={"source_type": "invalid_src"}).status_code == 400
+    assert client.get("/api/v1/data/observations", params={"limit_hours": 0}).status_code == 400
+
 
 def test_models_catalog_detail_and_eligibility(tmp_path: Path) -> None:
     """Verify /api/v1/models distinguishes existence, loadability, and production eligibility."""

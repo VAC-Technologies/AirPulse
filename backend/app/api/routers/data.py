@@ -9,18 +9,31 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy import func, inspect, select
 from sqlalchemy.orm import Session
 
-from backend.app.api.dependencies import get_app_settings, get_db_session
+from backend.app.api.dependencies import (
+    get_app_settings,
+    get_db_session,
+    validate_api_source_type,
+    validate_zone_id,
+)
 from backend.app.api.errors import COMMON_ERROR_RESPONSES, AirPulseAPIError
 from backend.app.api.schemas import (
     DataCoverageResponse,
+    DataObservationsResponse,
+    ObservedMetricPoint,
     SourceCoverageSummary,
+    SourceObservationsBlock,
     ZoneCoverageItem,
     ZoneInfoSchema,
+    ZoneLatestSnapshot,
     ZonesListResponse,
 )
 from backend.app.config import Settings
 from backend.app.config.zones import get_all_zones
 from backend.app.database.models import GoldHourlyAirQuality, GoldHourlyWeather
+from backend.app.database.repositories import (
+    fetch_gold_hourly_air_quality,
+    fetch_gold_hourly_weather,
+)
 from backend.app.models.data import VALID_SOURCE_TYPES
 
 router = APIRouter(prefix="/api/v1", tags=["Data"], responses=COMMON_ERROR_RESPONSES)
@@ -255,4 +268,180 @@ def get_data_coverage(
         latest_collection_health_report_utc=_latest_collection_health_ts(
             Path(settings.monitoring_output_dir)
         ),
+    )
+
+
+@router.get(
+    "/data/observations",
+    response_model=DataObservationsResponse,
+    summary="Read latest and recent hourly Gold air-quality and weather observations",
+    description=(
+        "Returns recent Gold hourly PM2.5/PM10 observations strictly isolated by source_type "
+        "(ground_observation vs model_forecast) alongside meteorological measurements with units "
+        "and observation timestamps preserved."
+    ),
+)
+def get_data_observations(
+    zone_id: str | None = None,
+    source_type: str | None = None,
+    limit_hours: int = 48,
+    session: Session = Depends(get_db_session),
+) -> DataObservationsResponse:
+    """Return source-separated Gold observations and latest snapshots."""
+    if limit_hours < 1 or limit_hours > 336:
+        raise AirPulseAPIError(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code="invalid_limit_hours",
+            message="limit_hours must be between 1 and 336.",
+        )
+
+    validated_zone = validate_zone_id(zone_id) if zone_id is not None else None
+    target_sources = (
+        (validate_api_source_type(source_type),) if source_type is not None else VALID_SOURCE_TYPES
+    )
+
+    conn = session.connection()
+    existing_tables = set(inspect(conn).get_table_names())
+    required = {"gold_hourly_air_quality", "gold_hourly_weather"}
+    if not required.issubset(existing_tables):
+        raise AirPulseAPIError(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            code="database_uninitialized",
+            message=(
+                f"Required Gold database tables missing: {sorted(required - existing_tables)}. "
+                "Run alembic upgrade head first."
+            ),
+        )
+
+    zones_filter = [validated_zone] if validated_zone else None
+    configured_zones = (
+        [z for z in get_all_zones() if z.zone_id == validated_zone]
+        if validated_zone
+        else list(get_all_zones())
+    )
+
+    aq_rows = fetch_gold_hourly_air_quality(
+        session,
+        source_types=list(target_sources),
+        zones=zones_filter,
+        parameters=["pm2_5", "pm10"],
+    )
+    weather_rows = fetch_gold_hourly_weather(
+        session,
+        zones=zones_filter,
+        parameters=[
+            "temperature_2m",
+            "relative_humidity_2m",
+            "wind_speed_10m",
+            "wind_direction_10m",
+            "surface_pressure",
+            "precipitation",
+        ],
+    )
+
+    sources_blocks: dict[str, SourceObservationsBlock] = {}
+    for st in target_sources:
+        st_rows = [r for r in aq_rows if r.source_type == st and r.avg_value is not None]
+        distinct_hours = sorted({r.hour_utc for r in st_rows})
+        allowed_hours = set(distinct_hours[-limit_hours:])
+        scoped_rows = [r for r in st_rows if r.hour_utc in allowed_hours]
+
+        latest_map: dict[tuple[str, str], GoldHourlyAirQuality] = {}
+        latest_obs_iso: str | None = None
+        points: list[ObservedMetricPoint] = []
+        for row in scoped_rows:
+            iso_hr = _to_iso_utc(row.hour_utc) or ""
+            if latest_obs_iso is None or iso_hr > latest_obs_iso:
+                latest_obs_iso = iso_hr
+            pt = ObservedMetricPoint(
+                zone_id=row.zone_id,
+                zone_name=row.zone_name,
+                hour_utc=iso_hr,
+                parameter=row.parameter,
+                avg_value=round(float(row.avg_value), 4),
+                unit=row.unit,
+                source=row.source,
+                source_type=row.source_type,  # type: ignore[arg-type]
+            )
+            points.append(pt)
+            key = (row.zone_id, row.parameter)
+            prev = latest_map.get(key)
+            if prev is None or row.hour_utc >= prev.hour_utc:
+                latest_map[key] = row
+
+        by_zone_latest: dict[str, ZoneLatestSnapshot] = {}
+        for z in configured_zones:
+            pm25_row = latest_map.get((z.zone_id, "pm2_5"))
+            pm10_row = latest_map.get((z.zone_id, "pm10"))
+            by_zone_latest[z.zone_id] = ZoneLatestSnapshot(
+                zone_id=z.zone_id,
+                zone_name=z.name,
+                pm2_5=(
+                    ObservedMetricPoint(
+                        zone_id=pm25_row.zone_id,
+                        zone_name=pm25_row.zone_name,
+                        hour_utc=_to_iso_utc(pm25_row.hour_utc) or "",
+                        parameter=pm25_row.parameter,
+                        avg_value=round(float(pm25_row.avg_value), 4),
+                        unit=pm25_row.unit,
+                        source=pm25_row.source,
+                        source_type=pm25_row.source_type,  # type: ignore[arg-type]
+                    )
+                    if pm25_row is not None and pm25_row.avg_value is not None
+                    else None
+                ),
+                pm10=(
+                    ObservedMetricPoint(
+                        zone_id=pm10_row.zone_id,
+                        zone_name=pm10_row.zone_name,
+                        hour_utc=_to_iso_utc(pm10_row.hour_utc) or "",
+                        parameter=pm10_row.parameter,
+                        avg_value=round(float(pm10_row.avg_value), 4),
+                        unit=pm10_row.unit,
+                        source=pm10_row.source,
+                        source_type=pm10_row.source_type,  # type: ignore[arg-type]
+                    )
+                    if pm10_row is not None and pm10_row.avg_value is not None
+                    else None
+                ),
+            )
+
+        sources_blocks[st] = SourceObservationsBlock(
+            source_type=st,  # type: ignore[arg-type]
+            latest_observation_utc=latest_obs_iso,
+            latest_by_zone=by_zone_latest,
+            hourly_series=points,
+        )
+
+    valid_weather = [r for r in weather_rows if r.avg_value is not None]
+    w_hours = sorted({r.hour_utc for r in valid_weather})
+    w_allowed = set(w_hours[-limit_hours:])
+    w_points: list[ObservedMetricPoint] = []
+    w_latest: dict[str, dict[str, ObservedMetricPoint]] = {}
+    for row in valid_weather:
+        if row.hour_utc not in w_allowed:
+            continue
+        pt = ObservedMetricPoint(
+            zone_id=row.zone_id,
+            zone_name=row.zone_name,
+            hour_utc=_to_iso_utc(row.hour_utc) or "",
+            parameter=row.parameter,
+            avg_value=round(float(row.avg_value), 4),
+            unit=row.unit,
+            source=row.source,
+            source_type=row.source_type,  # type: ignore[arg-type]
+        )
+        w_points.append(pt)
+        z_bucket = w_latest.setdefault(row.zone_id, {})
+        prev_pt = z_bucket.get(row.parameter)
+        if prev_pt is None or pt.hour_utc >= prev_pt.hour_utc:
+            z_bucket[row.parameter] = pt
+
+    return DataObservationsResponse(
+        retrieved_at_utc=datetime.now(timezone.utc).isoformat(),
+        zone_filter=validated_zone,
+        limit_hours=limit_hours,
+        sources=sources_blocks,
+        weather_latest_by_zone=w_latest,
+        weather_hourly_series=w_points,
     )

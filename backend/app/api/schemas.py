@@ -281,3 +281,45 @@ class DataCoverageResponse(BaseModel):
     sources: dict[str, SourceCoverageSummary]
     weather_coverage: dict[str, Any]
     latest_collection_health_report_utc: str | None = None
+
+
+class ObservedMetricPoint(BaseModel):
+    """Single Gold hourly measurement point preserving provenance and units."""
+
+    zone_id: str
+    zone_name: str
+    hour_utc: str
+    parameter: str
+    avg_value: float
+    unit: str
+    source: str
+    source_type: SourceTypeLiteral
+
+
+class ZoneLatestSnapshot(BaseModel):
+    """Latest verified air-quality and weather measurements for one zone and source_type."""
+
+    zone_id: str
+    zone_name: str
+    pm2_5: ObservedMetricPoint | None = None
+    pm10: ObservedMetricPoint | None = None
+
+
+class SourceObservationsBlock(BaseModel):
+    """Source-isolated air quality observations for Overview and Zone Explorer."""
+
+    source_type: SourceTypeLiteral
+    latest_observation_utc: str | None = None
+    latest_by_zone: dict[str, ZoneLatestSnapshot]
+    hourly_series: list[ObservedMetricPoint] = Field(default_factory=list)
+
+
+class DataObservationsResponse(BaseModel):
+    """Verified Gold air-quality and weather series strictly separated by source_type."""
+
+    retrieved_at_utc: str
+    zone_filter: str | None = None
+    limit_hours: int
+    sources: dict[str, SourceObservationsBlock]
+    weather_latest_by_zone: dict[str, dict[str, ObservedMetricPoint]] = Field(default_factory=dict)
+    weather_hourly_series: list[ObservedMetricPoint] = Field(default_factory=list)

@@ -10,8 +10,8 @@
 
 **AirPulse** is a Data Engineering and MLOps platform designed to collect air quality and meteorological data for selected areas of Bengaluru, process it through a structured multi-layer data pipeline, and forecast particulate matter ($PM_{2.5}$) pollution levels using machine learning.
 
-> **Current Project Status (Milestone 8 — FastAPI Integration Implemented; Data Collection Ongoing):**
-> Milestones 0–8 are implemented: modular FastAPI v1 API (`backend/app/main.py`, `backend/app/api/`, [docs/M8_FASTAPI.md](docs/M8_FASTAPI.md)), OpenAQ v3 & Open-Meteo clients, Bronze → Silver → Gold database pipeline, Gold EDA, 3h $PM_{2.5}$ features, M5 forecasting MVP, local MLflow tracking, and M7 model monitoring. Automated collection continues accruing multi-week history before final ground-observation model benchmarking; Streamlit dashboard (M9) remains planned.
+> **Current Project Status (Milestone 9 — Streamlit Dashboard Implemented; Data Collection Ongoing):**
+> Milestones 0–9 are implemented: dark-theme Streamlit analytics dashboard (`frontend/app.py`, [docs/M9_STREAMLIT_DASHBOARD.md](docs/M9_STREAMLIT_DASHBOARD.md)), FastAPI v1 REST API (`backend/app/main.py`, `backend/app/api/`), OpenAQ v3 & Open-Meteo clients, Bronze → Silver → Gold database pipeline, Gold EDA, 3h $PM_{2.5}$ features, M5 forecasting MVP, local MLflow tracking, and M7 model monitoring. Automated collection continues accruing multi-week history before final ground-observation model benchmarking; Docker & deployment remain planned.
 
 ### Target Bengaluru Zones
 
@@ -666,7 +666,24 @@ Milestone 8 exposes AirPulse forecasting, model readiness, M7 monitoring reports
 
 ---
 
-## 19. Planned Development Milestones
+## 19. Streamlit Analytics Dashboard (Milestone 9)
+
+Milestone 9 delivers a dark obsidian Streamlit dashboard (`frontend/app.py`) matching [docs/ui-reference.png](docs/ui-reference.png) and backed strictly by FastAPI v1 REST endpoints. See [docs/M9_STREAMLIT_DASHBOARD.md](docs/M9_STREAMLIT_DASHBOARD.md) for architecture, pages, and data integrity guarantees.
+
+- **Pages:** Overview, Zone Explorer, Forecasting (`+3h`), Model Monitoring (5 M7 pillars), Data Coverage, About AirPulse.
+- **Launch Commands (run backend & frontend in separate PowerShell terminals):**
+
+```powershell
+# Terminal 1: FastAPI backend
+.\venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+
+# Terminal 2: Streamlit dashboard (configure AIRPULSE_API_URL in .env if non-default)
+.\venv\Scripts\python.exe -m streamlit run frontend/app.py
+```
+
+---
+
+## 20. Planned Development Milestones
 
 | Milestone | Scope | Status |
 | :--- | :--- | :--- |
@@ -679,7 +696,8 @@ Milestone 8 exposes AirPulse forecasting, model readiness, M7 monitoring reports
 | **M6** | Local MLflow experiment tracking for source-separated models ([M6 Docs](docs/M6_MLFLOW.md)) | Completed |
 | **M7** | Model monitoring: data quality, PSI drift, prediction health & artifact checks ([M7 Docs](docs/M7_MODEL_MONITORING.md)) | Completed |
 | **M8** | FastAPI serving, model inventory, monitoring & coverage REST API ([M8 Docs](docs/M8_FASTAPI.md)) | Completed |
-| **M9+** | Interactive Streamlit dashboard, Docker containerization & cloud deployment | Planned |
+| **M9** | Dark-theme Streamlit dashboard integrated with FastAPI ([M9 Docs](docs/M9_STREAMLIT_DASHBOARD.md)) | Completed |
+| **M10+** | Docker containerization & cloud deployment | Planned |
 
 ---
 

@@ -1,0 +1,448 @@
+/* AirPulse Premium Obsidian Dark Theme inspired by docs/ui-reference.png */
+
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+
+:root {
+  --ap-canvas: #0D0F10;
+  --ap-sidebar: #17191B;
+  --ap-card: #16181A;
+  --ap-subcard: #1E2023;
+  --ap-badge: #26292E;
+  --ap-border: #26292E;
+  --ap-border-strong: #32363D;
+  --ap-text: #F3F4F6;
+  --ap-text-secondary: #A1A7B3;
+  --ap-text-muted: #737984;
+}
+
+html, body, [class*="css"] {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  color: var(--ap-text);
+  background-color: var(--ap-canvas);
+}
+
+/* Main workspace padding and top cleanup */
+.stApp {
+  background-color: var(--ap-canvas);
+}
+
+/* Hide Streamlit default chrome, deploy button, top colored strip, and automatic multi-page nav */
+[data-testid="stSidebarNav"] {
+  display: none;
+}
+[data-testid="stAppDeployButton"],
+.stAppDeployButton,
+.stDeployButton,
+[data-testid="stDecoration"] {
+  display: none !important;
+}
+#MainMenu {
+  visibility: hidden;
+}
+footer:not(.ap-footer) {
+  visibility: hidden;
+}
+header[data-testid="stHeader"] {
+  background: transparent;
+  border-bottom: none;
+}
+
+/* Responsive main container: expands smoothly when sidebar collapses */
+[data-testid="stAppViewContainer"] {
+  display: flex;
+  width: 100%;
+}
+
+section[data-testid="stMain"] {
+  flex: 1 1 0% !important;
+  min-width: 0 !important;
+  width: 100% !important;
+  transition: width 0.2s ease, margin 0.2s ease;
+}
+
+[data-testid="stMainBlockContainer"],
+.block-container {
+  padding-top: 1.05rem;
+  padding-bottom: 1.75rem;
+  padding-left: 1.65rem;
+  padding-right: 1.65rem;
+  width: 100% !important;
+  max-width: 100% !important;
+}
+
+/* Sidebar styling matching dark slate vertical nav panel, collapsible cleanly */
+section[data-testid="stSidebar"] {
+  background-color: var(--ap-sidebar);
+  border-right: 1px solid var(--ap-border);
+  transition: width 0.2s ease, min-width 0.2s ease;
+}
+
+section[data-testid="stSidebar"][aria-expanded="true"] {
+  min-width: 225px !important;
+  max-width: 245px !important;
+  width: 235px !important;
+}
+
+section[data-testid="stSidebar"][aria-expanded="false"] {
+  min-width: 0 !important;
+  max-width: 0 !important;
+  width: 0 !important;
+  border-right: none !important;
+  overflow: hidden !important;
+}
+
+section[data-testid="stSidebar"] [data-testid="stSidebarHeader"] {
+  height: auto !important;
+  min-height: 1.75rem !important;
+  padding: 0.45rem 0.7rem 0.05rem 0.7rem !important;
+  margin-bottom: 0 !important;
+}
+
+section[data-testid="stSidebar"] [data-testid="stSidebarUserContent"] {
+  padding: 0.1rem 0.8rem 1rem 0.8rem !important;
+}
+
+section[data-testid="stSidebar"] [data-testid="stVerticalBlock"] {
+  gap: 0.32rem !important;
+}
+
+section[data-testid="stSidebar"] .block-container {
+  padding-top: 0.2rem;
+  padding-left: 0.75rem;
+  padding-right: 0.75rem;
+}
+
+/* Navigation buttons inside sidebar */
+section[data-testid="stSidebar"] .stButton > button {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  background-color: transparent;
+  color: var(--ap-text-secondary);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 0.42rem 0.72rem;
+  font-size: 0.87rem;
+  font-weight: 500;
+  transition: all 0.15s ease;
+}
+
+section[data-testid="stSidebar"] .stButton > button:hover {
+  background-color: #212428;
+  color: var(--ap-text);
+  border-color: var(--ap-border);
+}
+
+section[data-testid="stSidebar"] .stButton > button[kind="primary"] {
+  background-color: #25282D;
+  color: var(--ap-text);
+  border: 1px solid #353941;
+  font-weight: 600;
+}
+
+/* Cards and containers */
+.ap-card {
+  background-color: var(--ap-card);
+  border: 1px solid var(--ap-border);
+  border-radius: 14px;
+  padding: 16px 18px;
+  margin-bottom: 0.85rem;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25);
+}
+
+.ap-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.ap-card-title {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: #E5E7EB;
+  letter-spacing: -0.01em;
+}
+
+.ap-card-meta {
+  font-size: 0.75rem;
+  color: var(--ap-text-muted);
+}
+
+/* Hero PM2.5 right-side snapshot panel (inspired by Live Snapshot card) */
+.ap-hero-panel {
+  background-color: var(--ap-card);
+  border: 1px solid var(--ap-border);
+  border-radius: 14px;
+  padding: 18px 20px;
+  min-height: 295px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.ap-hero-number {
+  font-size: 2.65rem;
+  font-weight: 700;
+  line-height: 1.05;
+  color: var(--ap-text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 4-tile environmental sub-cards (inspired by Environmental Data tiles) */
+.ap-subtile-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 1100px) {
+  .ap-subtile-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.ap-subtile {
+  background-color: var(--ap-subcard);
+  border: 1px solid #26292E;
+  border-radius: 12px;
+  padding: 14px 10px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ap-icon-circle {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background-color: #2B2F36;
+  border: 1px solid #373C44;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.95rem;
+  color: #D1D5DB;
+}
+
+.ap-subtile-val {
+  font-size: 1.18rem;
+  font-weight: 600;
+  color: var(--ap-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.ap-subtile-label {
+  font-size: 0.78rem;
+  color: var(--ap-text-secondary);
+}
+
+.ap-subtile-src {
+  font-size: 0.68rem;
+  color: var(--ap-text-muted);
+}
+
+/* Diagnostic list rows (inspired by Health tips rows) */
+.ap-diag-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  background-color: var(--ap-subcard);
+  border: 1px solid #25282D;
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+}
+
+.ap-diag-row:last-child {
+  margin-bottom: 0;
+}
+
+/* Status pills */
+.ap-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background-color: #22252A;
+}
+
+.ap-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+/* Watchlist table bars matching reference Watchlist card */
+.ap-watchlist-row {
+  display: grid;
+  grid-template-columns: 1.35fr 1.6fr 0.9fr 1fr;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 6px;
+  border-bottom: 1px solid #22252A;
+  font-size: 0.82rem;
+}
+
+.ap-watchlist-row:last-child {
+  border-bottom: none;
+}
+
+.ap-bar-track {
+  width: 100%;
+  height: 8px;
+  background-color: #25282E;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.ap-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+
+/* Native bordered containers styled as dark analytics cards */
+div[data-testid="stVerticalBlockBorderWrapper"] {
+  background-color: var(--ap-card) !important;
+  border: 1px solid var(--ap-border) !important;
+  border-radius: 14px !important;
+  padding: 14px 16px !important;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.25);
+}
+
+/* Brand mark and compact transparent sidebar emblem */
+.ap-brand-wrap {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 0 2px 10px 2px;
+  border-bottom: 1px solid var(--ap-border);
+  margin-bottom: 6px;
+}
+
+.ap-sidebar-icon {
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+}
+
+.ap-sidebar-logo-symbol {
+  display: block;
+  max-width: 38px;
+  max-height: 38px;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.ap-brand-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ap-brand-title {
+  font-size: 1.02rem;
+  font-weight: 700;
+  color: var(--ap-text);
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+}
+
+.ap-brand-sub {
+  font-size: 0.71rem;
+  color: var(--ap-text-muted);
+  line-height: 1.25;
+}
+
+.ap-brand-logo {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #272B31 0%, #191C20 100%);
+  border: 1px solid #3A4049;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 1rem;
+  color: #F3F4F6;
+}
+
+/* Reusable VAC Technologies footer */
+.ap-footer {
+  visibility: visible !important;
+  display: flex !important;
+  margin-top: 2rem;
+  padding: 12px 18px;
+  background-color: var(--ap-card);
+  border: 1px solid var(--ap-border);
+  border-radius: 12px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.ap-footer-left {
+  font-size: 0.76rem;
+  color: var(--ap-text-muted);
+}
+
+.ap-footer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ap-footer-powered {
+  font-size: 0.76rem;
+  color: var(--ap-text-secondary);
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+.ap-footer-logo-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+  border: none;
+  background: transparent;
+  padding: 0;
+  line-height: 0;
+  transition: opacity 0.15s ease;
+}
+
+.ap-footer-logo-link:hover {
+  opacity: 0.88;
+}
+
+.ap-footer-logo-img {
+  display: block;
+  height: 32px;
+  width: auto;
+  object-fit: contain;
+}
+
+@media (max-width: 768px) {
+  .ap-footer {
+    justify-content: center;
+    text-align: center;
+  }
+}
