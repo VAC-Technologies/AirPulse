@@ -10,8 +10,8 @@
 
 **AirPulse** is a Data Engineering and MLOps platform designed to collect air quality and meteorological data for selected areas of Bengaluru, process it through a structured multi-layer data pipeline, and forecast particulate matter ($PM_{2.5}$) pollution levels using machine learning.
 
-> **Current Project Status (Milestone 4 — EDA & Feature Engineering):**
-> Milestones 0–4 are implemented: FastAPI `/health`, OpenAQ v3 & Open-Meteo clients, automated Bronze ingestion, the Bronze → Silver → Gold database pipeline, Gold Exploratory Data Analysis (`scripts/run_eda.py`), and leakage-free 3-hour $PM_{2.5}$ forecasting feature generation (`scripts/build_features.py`). Model training, MLflow tracking, drift monitoring, and the Streamlit dashboard remain planned for future milestones.
+> **Current Project Status (Milestone 6 — MLflow Experiment Tracking Implemented; Data Collection Ongoing):**
+> Milestones 0–6 are implemented: FastAPI `/health`, OpenAQ v3 & Open-Meteo clients, automated Bronze ingestion, the Bronze → Silver → Gold database pipeline, Gold Exploratory Data Analysis (`scripts/run_eda.py`), leakage-free 3-hour $PM_{2.5}$ features (`scripts/build_features.py`), the M5 PM2.5 forecasting pipeline (`backend/app/models/`, `scripts/train_models.py`, `scripts/predict_pm25.py`), and local MLflow experiment tracking (`scripts/track_experiments.py` — see [docs/M6_MLFLOW.md](docs/M6_MLFLOW.md)). Automated collection is running to accumulate multi-week history before final benchmarking; drift monitoring and Streamlit remain planned.
 
 ### Target Bengaluru Zones
 
@@ -613,7 +613,36 @@ Reports Bronze/Silver/Gold volume, UTC observation & ingestion freshness, hourly
 
 ---
 
-## 15. Planned Development Milestones
+## 15. PM2.5 Forecasting MVP (Milestone 5)
+
+Milestone 5 implements the modular 3-hour $PM_{2.5}$ forecasting pipeline, chronological embargoed evaluation, versioned model artifacts, and reusable prediction interface (`backend/app/models/`, `scripts/train_models.py`, `scripts/predict_pm25.py`). See [docs/M5_FORECASTING.md](docs/M5_FORECASTING.md) for architecture details, source-separation invariants, evaluation thresholds, and current dataset limitations.
+
+```powershell
+# Audit readiness and train models when sufficient history exists
+python scripts/train_models.py --source-type all
+
+# Read Gold tables read-only without modifying feature files
+python scripts/train_models.py --source-type ground_observation --from-db --no-save
+
+# Generate a +3h PM2.5 forecast for a zone using a saved model artifact
+python scripts/predict_pm25.py --zone central_bengaluru --source-type ground_observation --model random_forest
+```
+
+---
+
+## 16. MLflow Experiment Tracking (Milestone 6)
+
+Milestone 6 adds local SQLite-backed MLflow experiment tracking (`backend/app/models/tracking.py`, `scripts/track_experiments.py`) integrated with `ForecastTrainingPipeline` and `ModelArtifactStore`. See [docs/M6_MLFLOW.md](docs/M6_MLFLOW.md) for tracking URI configuration, schema, and insufficient-data behavior.
+
+```powershell
+python scripts/track_experiments.py run --source-type all --from-db --no-save
+python scripts/track_experiments.py experiments
+python scripts/track_experiments.py runs --limit 20
+```
+
+---
+
+## 17. Planned Development Milestones
 
 | Milestone | Scope | Status |
 | :--- | :--- | :--- |
@@ -622,9 +651,9 @@ Reports Bronze/Silver/Gold volume, UTC observation & ingestion freshness, hourly
 | **M2** | Automated Bronze ingestion, incremental OpenAQ overlap/dedup, retries, and 15-minute scheduler | Completed |
 | **M3** | Medallion Bronze → Silver → Gold pipeline, SQLAlchemy models, and Alembic migrations | Completed |
 | **M4** | Gold Exploratory Data Analysis and leakage-free 3h $PM_{2.5}$ feature engineering | Completed |
-| **M5** | Baseline & tuned $PM_{2.5}$ forecasting models with MLflow tracking | Planned |
-| **M6** | Drift detection, performance monitoring, and controlled retraining | Planned |
-| **M7** | Prediction API endpoints, interactive Streamlit dashboard, Docker & cloud deployment | Planned |
+| **M5** | Baseline & $PM_{2.5}$ forecasting MVP, chronological embargo evaluation, artifacts & predictor ([M5 Docs](docs/M5_FORECASTING.md)) | Completed (data collection ongoing) |
+| **M6** | Local MLflow experiment tracking for source-separated models ([M6 Docs](docs/M6_MLFLOW.md)) | Completed |
+| **M7** | Drift detection, performance monitoring, prediction API endpoints, Streamlit dashboard & deployment | Planned |
 
 ---
 

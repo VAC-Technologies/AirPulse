@@ -68,3 +68,11 @@ logs/
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# SQLite temporary files
+*.db-wal
+*.db-shm
+
+# MLflow local tracking store and artifacts
+mlflow/
+mlruns/

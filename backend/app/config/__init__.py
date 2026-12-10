@@ -151,6 +151,14 @@ class Settings:
     eda_output_dir: str = "data/gold/eda"
     features_output_dir: str = "data/gold/features"
     monitoring_output_dir: str = "data/gold/monitoring"
+    model_artifacts_dir: str = "models"
+    forecast_embargo_hours: int = 3
+    forecast_random_seed: int = 42
+    forecast_min_sufficient_hours: int = 72
+    forecast_min_r2_samples: int = 30
+    mlflow_tracking_uri: str = "sqlite:///mlflow/mlflow.db"
+    mlflow_artifact_dir: str = "mlflow/artifacts"
+    mlflow_experiment_prefix: str = "airpulse_pm25_3h"
     process_lock_dir: str = "data/bronze/_state/locks"
 
     @property
@@ -235,6 +243,26 @@ def get_settings() -> Settings:
         monitoring_output_dir=(
             os.getenv("MONITORING_OUTPUT_DIR", "data/gold/monitoring").strip()
             or "data/gold/monitoring"
+        ),
+        model_artifacts_dir=(
+            os.getenv("MODEL_ARTIFACTS_DIR", "models").strip()
+            or "models"
+        ),
+        forecast_embargo_hours=_parse_positive_int("FORECAST_EMBARGO_HOURS", 3),
+        forecast_random_seed=_parse_non_negative_int("FORECAST_RANDOM_SEED", 42),
+        forecast_min_sufficient_hours=_parse_positive_int("FORECAST_MIN_SUFFICIENT_HOURS", 72),
+        forecast_min_r2_samples=_parse_positive_int("FORECAST_MIN_R2_SAMPLES", 30),
+        mlflow_tracking_uri=(
+            os.getenv("MLFLOW_TRACKING_URI", "sqlite:///mlflow/mlflow.db").strip()
+            or "sqlite:///mlflow/mlflow.db"
+        ),
+        mlflow_artifact_dir=(
+            os.getenv("MLFLOW_ARTIFACT_DIR", "mlflow/artifacts").strip()
+            or "mlflow/artifacts"
+        ),
+        mlflow_experiment_prefix=(
+            os.getenv("MLFLOW_EXPERIMENT_PREFIX", "airpulse_pm25_3h").strip()
+            or "airpulse_pm25_3h"
         ),
         process_lock_dir=(
             os.getenv("PROCESS_LOCK_DIR", "data/bronze/_state/locks").strip()
