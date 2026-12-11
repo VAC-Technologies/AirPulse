@@ -683,7 +683,28 @@ Milestone 9 delivers a dark obsidian Streamlit dashboard (`frontend/app.py`) mat
 
 ---
 
-## 20. Planned Development Milestones
+## 20. Docker Containerization & Deployment (Milestone 10)
+
+Milestone 10 containerizes the FastAPI backend (`docker/backend.Dockerfile`) and Streamlit dashboard (`docker/frontend.Dockerfile`) with multi-service orchestration (`docker-compose.yml`), non-root container execution, health checks, and persistent bind mounts for `airpulse.db`, `data/`, `models/`, and `mlflow/`. See [docs/M10_DOCKER_DEPLOYMENT.md](docs/M10_DOCKER_DEPLOYMENT.md) for architecture, persistence caveats, cloud hosting guidance, and troubleshooting.
+
+```powershell
+# Build and start backend + frontend containers
+docker compose build
+docker compose up -d
+
+# Inspect container status and logs
+docker compose ps
+docker compose logs -f
+
+# Stop cleanly (preserve persistent data)
+docker compose down
+```
+
+*Note: Active Windows ingestion and Medallion schedulers remain external to Compose and are not started automatically inside Docker.*
+
+---
+
+## 21. Planned Development Milestones
 
 | Milestone | Scope | Status |
 | :--- | :--- | :--- |
@@ -697,7 +718,7 @@ Milestone 9 delivers a dark obsidian Streamlit dashboard (`frontend/app.py`) mat
 | **M7** | Model monitoring: data quality, PSI drift, prediction health & artifact checks ([M7 Docs](docs/M7_MODEL_MONITORING.md)) | Completed |
 | **M8** | FastAPI serving, model inventory, monitoring & coverage REST API ([M8 Docs](docs/M8_FASTAPI.md)) | Completed |
 | **M9** | Dark-theme Streamlit dashboard integrated with FastAPI ([M9 Docs](docs/M9_STREAMLIT_DASHBOARD.md)) | Completed |
-| **M10+** | Docker containerization & cloud deployment | Planned |
+| **M10** | Docker containerization, Compose orchestration & deployment readiness ([M10 Docs](docs/M10_DOCKER_DEPLOYMENT.md)) | Completed |
 
 ---
 

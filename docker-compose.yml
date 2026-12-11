@@ -1,0 +1,78 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    container_name: airpulse-backend
+    restart: unless-stopped
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    environment:
+      APP_NAME: ${APP_NAME:-AirPulse}
+      APP_ENV: ${APP_ENV:-production}
+      DATABASE_URL: ${DATABASE_URL:-sqlite:///./airpulse.db}
+      BRONZE_DATA_DIR: ${BRONZE_DATA_DIR:-data/bronze}
+      EDA_OUTPUT_DIR: ${EDA_OUTPUT_DIR:-data/gold/eda}
+      FEATURES_OUTPUT_DIR: ${FEATURES_OUTPUT_DIR:-data/gold/features}
+      MONITORING_OUTPUT_DIR: ${MONITORING_OUTPUT_DIR:-data/gold/monitoring}
+      MODEL_MONITORING_DIR: ${MODEL_MONITORING_DIR:-data/gold/monitoring/model_monitoring}
+      MODEL_ARTIFACTS_DIR: ${MODEL_ARTIFACTS_DIR:-models}
+      MLFLOW_TRACKING_URI: ${MLFLOW_TRACKING_URI:-sqlite:///mlflow/mlflow.db}
+      MLFLOW_ARTIFACT_DIR: ${MLFLOW_ARTIFACT_DIR:-mlflow/artifacts}
+      API_CORS_ORIGINS: ${API_CORS_ORIGINS:-http://localhost:8501,http://127.0.0.1:8501,http://localhost:3000,http://127.0.0.1:3000}
+      PROCESS_LOCK_DIR: ${PROCESS_LOCK_DIR:-data/bronze/_state/locks}
+    volumes:
+      # Bind existing host database and collected pipeline directories so state survives recreation.
+      # Ensure ./airpulse.db exists before running `docker compose up` (run Alembic on fresh clones).
+      - ./airpulse.db:/app/airpulse.db
+      - ./data:/app/data
+      - ./models:/app/models
+      - ./mlflow:/app/mlflow
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import json, os, sys, urllib.request; port = os.environ.get('PORT', '8000'); resp = urllib.request.urlopen(f'http://127.0.0.1:{port}/health', timeout=4); data = json.loads(resp.read().decode()); sys.exit(0 if resp.status == 200 and data.get('status') == 'healthy' else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - airpulse-net
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    container_name: airpulse-frontend
+    restart: unless-stopped
+    ports:
+      - "${FRONTEND_PORT:-8501}:8501"
+    environment:
+      # Override host 127.0.0.1 with Docker Compose internal service hostname
+      AIRPULSE_API_URL: http://backend:8000
+      AIRPULSE_API_TIMEOUT_SECONDS: ${AIRPULSE_API_TIMEOUT_SECONDS:-10.0}
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import os, sys, urllib.request; port = os.environ.get('PORT', '8501'); resp = urllib.request.urlopen(f'http://127.0.0.1:{port}/_stcore/health', timeout=4); sys.exit(0 if resp.status == 200 and resp.read().decode().strip().lower() == 'ok' else 1)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - airpulse-net
+
+networks:
+  airpulse-net:
+    driver: bridge
