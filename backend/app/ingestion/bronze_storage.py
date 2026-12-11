@@ -1,15 +1,18 @@
 """Raw Bronze persistence, atomic writes, and incremental deduplication state."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
+import errno
 import hashlib
 import json
 import logging
 import os
 from pathlib import Path
+import random
 import re
 import tempfile
 import threading
+import time
 from typing import Any
 import uuid
 
@@ -21,6 +24,38 @@ from backend.app.ingestion.schemas import DataClassification, NormalizedRecord
 logger = logging.getLogger(__name__)
 
 _SAFE_SEGMENT_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+_WINDOWS_TRANSIENT_ERRNOS = frozenset({5, 32, 33})  # ACCESS_DENIED, SHARING_VIOLATION, LOCK_VIOLATION
+_POSIX_TRANSIENT_ERRNOS = frozenset({errno.EACCES, errno.EBUSY})
+
+
+def _is_retryable_fs_error(exc: OSError) -> bool:
+    """Return True for transient Windows/POSIX sharing or access-denied errors."""
+    if isinstance(exc, PermissionError):
+        return True
+    if getattr(exc, "winerror", None) in _WINDOWS_TRANSIENT_ERRNOS:
+        return True
+    return exc.errno in _POSIX_TRANSIENT_ERRNOS
+
+
+def _unlink_with_retry(
+    path: Path,
+    *,
+    max_attempts: int = 3,
+    base_delay: float = 0.03,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> None:
+    """Best-effort cleanup of a temporary file with brief retry on Windows lock."""
+    for attempt in range(max(1, max_attempts)):
+        try:
+            path.unlink()
+            return
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            if not _is_retryable_fs_error(exc) or attempt >= max_attempts - 1:
+                logger.warning("Failed to clean up temporary file %s: %s", path, exc)
+                return
+            sleep_fn(base_delay * (2**attempt))
 
 
 def sanitize_filename_segment(value: str) -> str:
@@ -79,10 +114,19 @@ def build_dedup_key(record: NormalizedRecord) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def atomic_write_json(target_path: Path, payload: Any) -> Path:
-    """Write JSON atomically via a same-directory temp file and os.replace."""
+def atomic_write_json(
+    target_path: Path,
+    payload: Any,
+    *,
+    max_replace_attempts: int = 8,
+    retry_base_delay: float = 0.05,
+    retry_max_delay: float = 1.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> Path:
+    """Write JSON atomically via a same-directory temp file and bounded-retry os.replace."""
     target_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None
+    attempts = max(1, int(max_replace_attempts))
     try:
         with tempfile.NamedTemporaryFile(
             mode="w",
@@ -97,14 +141,42 @@ def atomic_write_json(target_path: Path, payload: Any) -> Path:
             tmp_file.write("\n")
             tmp_file.flush()
             os.fsync(tmp_file.fileno())
-        os.replace(tmp_path, target_path)
+
+        for attempt in range(attempts):
+            try:
+                os.replace(tmp_path, target_path)
+                return target_path
+            except OSError as exc:
+                retryable = _is_retryable_fs_error(exc)
+                if not retryable or attempt >= attempts - 1:
+                    if retryable:
+                        logger.warning(
+                            "Atomic replace exhausted %d attempt(s) for %s: %s",
+                            attempts,
+                            target_path,
+                            exc,
+                        )
+                    raise
+                exp_delay = min(retry_max_delay, retry_base_delay * (2**attempt))
+                delay = exp_delay * random.uniform(0.5, 1.0)
+                logger.debug(
+                    "Transient %s replacing %s (attempt %d/%d); retrying in %.3fs.",
+                    type(exc).__name__,
+                    target_path,
+                    attempt + 1,
+                    attempts,
+                    delay,
+                )
+                sleep_fn(delay)
         return target_path
     except Exception:
         if tmp_path is not None and tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
+            _unlink_with_retry(
+                tmp_path,
+                max_attempts=3,
+                base_delay=min(0.05, retry_base_delay),
+                sleep_fn=sleep_fn,
+            )
         raise
 
 
@@ -134,10 +206,12 @@ class BronzeStorage:
         *,
         max_seen_keys: int = 250_000,
         secrets_to_redact: Sequence[str] = (),
+        sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         self.base_dir = Path(base_dir)
         self.max_seen_keys = max(100, max_seen_keys)
         self._secrets_to_redact = tuple(secrets_to_redact)
+        self._sleep_fn = sleep_fn
         self._state_path = self.base_dir / "_state" / "ingestion_state.json"
         self._state_file_lock_path = self.base_dir / "_state" / "ingestion_state.lock"
         self._run_logs_dir = self.base_dir / "_state" / "run_logs"
@@ -147,7 +221,7 @@ class BronzeStorage:
         return CrossProcessLock(
             self._state_file_lock_path,
             operation="ingestion_state",
-            timeout_seconds=10.0,
+            timeout_seconds=20.0,
             poll_interval_seconds=0.05,
         )
 
@@ -232,7 +306,7 @@ class BronzeStorage:
             "raw_response": raw_response,
         }
         sanitized_document = redact_secrets(document, extra_secrets=self._secrets_to_redact)
-        return atomic_write_json(target_path, sanitized_document)
+        return atomic_write_json(target_path, sanitized_document, sleep_fn=self._sleep_fn)
 
     def _empty_state(self) -> dict[str, Any]:
         return {
@@ -242,9 +316,32 @@ class BronzeStorage:
             "forecast_payload_hashes": {},
         }
 
+    def _read_state_json(self) -> dict[str, Any] | None:
+        """Read ingestion state safely with retry on transient Windows read locks."""
+        if not self._state_path.exists():
+            return None
+        attempts = 8
+        for attempt in range(attempts):
+            try:
+                with self._state_path.open("r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+                if not isinstance(data, dict):
+                    logger.warning("Bronze state file %s does not contain a JSON object.", self._state_path)
+                    return None
+                return data
+            except (json.JSONDecodeError, ValueError) as exc:
+                logger.warning("Failed to read Bronze state JSON %s: %s", self._state_path, exc)
+                return None
+            except OSError as exc:
+                if not _is_retryable_fs_error(exc) or attempt >= attempts - 1:
+                    raise
+                delay = min(0.5, 0.04 * (2**attempt)) * random.uniform(0.5, 1.0)
+                self._sleep_fn(delay)
+        return None
+
     def _load_state(self) -> dict[str, Any]:
         """Load incremental state safely, recovering cleanly if missing or corrupted."""
-        raw_state = read_bronze_json(self._state_path)
+        raw_state = self._read_state_json()
         if raw_state is None:
             return self._empty_state()
 
@@ -404,7 +501,7 @@ class BronzeStorage:
                 seen_list = seen_list[-self.max_seen_keys :]
 
             state["seen_dedup_keys"] = seen_list
-            atomic_write_json(self._state_path, state)
+            atomic_write_json(self._state_path, state, sleep_fn=self._sleep_fn)
 
     def is_unchanged_forecast_payload(
         self,
@@ -429,7 +526,7 @@ class BronzeStorage:
         with self._state_lock, self._state_cross_lock():
             state = self._load_state()
             state["forecast_payload_hashes"][f"{source}:{zone_id}"] = payload_hash
-            atomic_write_json(self._state_path, state)
+            atomic_write_json(self._state_path, state, sleep_fn=self._sleep_fn)
 
     def save_run_log(self, summary: Any) -> Path:
         """Persist a redacted JSON ingestion cycle summary under `_state/run_logs/`."""
@@ -438,4 +535,4 @@ class BronzeStorage:
         ts_part = utc_now().strftime("%Y%m%dT%H%M%SZ")
         run_id = sanitize_filename_segment(str(sanitized.get("run_id", uuid.uuid4().hex)))[:16]
         target = self._run_logs_dir / f"{ts_part}_{run_id}.json"
-        return atomic_write_json(target, sanitized)
+        return atomic_write_json(target, sanitized, sleep_fn=self._sleep_fn)
