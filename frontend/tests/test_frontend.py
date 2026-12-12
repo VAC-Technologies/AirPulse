@@ -662,3 +662,241 @@ def test_sidebar_branding_and_footer_render_in_apptest(monkeypatch) -> None:
     assert 'rel="noopener noreferrer"' in f_markup
     assert '<span class="ap-footer-powered">Powered by</span>\n<a ' in f_markup
     assert "height: 32px;" in css_blocks[0]
+
+
+def test_m12_dashboard_governance_badges_coverage_and_eval_toggle(monkeypatch) -> None:
+    """Verify M12 governance badges, evaluation_only forwarding, metrics, and uncovered-zone warning."""
+    from frontend.services.api_client import APIResult, AirPulseAPIClient
+    from frontend.styles.theme import STATUS_BADGE_MAP
+
+    for expected_key in (
+        "validated_production",
+        "early_pilot",
+        "failed_quality_gate",
+        "benchmark_only",
+    ):
+        assert expected_key in STATUS_BADGE_MAP
+
+    captured_calls: list[tuple[str, str, dict | None, dict | None]] = []
+
+    def _mock_request(self, method, path, *, params=None, json_body=None):  # noqa: ARG001
+        captured_calls.append((method, path, params, json_body))
+        if path == "/api/v1/health":
+            return APIResult(
+                True,
+                200,
+                {
+                    "status": "healthy",
+                    "application": "AirPulse",
+                    "version": "0.1.0",
+                    "environment": "test",
+                    "checked_at_utc": "2026-12-12T16:00:00Z",
+                    "components": {"database": {"status": "healthy", "details": {}}},
+                },
+                None,
+                None,
+                "2026-12-12T16:00:00Z",
+            )
+        if path == "/api/v1/zones":
+            return APIResult(
+                True,
+                200,
+                {
+                    "count": 2,
+                    "zones": [
+                        {"zone_id": "hebbal", "name": "Hebbal", "latitude": 13.03, "longitude": 77.59},
+                        {"zone_id": "whitefield", "name": "Whitefield", "latitude": 12.97, "longitude": 77.75},
+                    ],
+                },
+                None,
+                None,
+                "2026-12-12T16:00:00Z",
+            )
+        if path.startswith("/api/v1/models/"):
+            return APIResult(
+                True,
+                200,
+                {
+                    "source_type": "ground_observation",
+                    "status": "early_pilot",
+                    "available_model_count": 3,
+                    "production_eligible_count": 0,
+                    "models": {
+                        "random_forest": {
+                            "artifact_exists": True,
+                            "load_succeeded": True,
+                            "production_eligible": False,
+                            "pilot_eligible": True,
+                            "quality_status": "early_pilot",
+                            "quality_reasons": ["Validation R2 (-0.0064) <= 0.0."],
+                            "model_version": "v20261212T151134Z_9ceb74dc",
+                            "training_timestamp_utc": "2026-12-12T15:11:34Z",
+                            "zones_trained": ["hebbal"],
+                            "uncovered_zones": ["whitefield"],
+                            "evaluation_metrics": {
+                                "validation": {"mae": 8.5558, "rmse": 12.4, "r2": -0.0064},
+                                "test": {"mae": 8.8542, "rmse": 12.1, "r2": 0.3826},
+                            },
+                        }
+                    },
+                },
+                None,
+                None,
+                "2026-12-12T16:00:00Z",
+            )
+        if path.startswith("/api/v1/monitoring/latest/"):
+            return APIResult(
+                True,
+                200,
+                {"data_sufficiency": {"observed_distinct_hours": 100, "required_hours": 72}},
+                None,
+                None,
+                "2026-12-12T16:00:00Z",
+            )
+        return APIResult(False, 404, None, "not_found", "Missing", "2026-12-12T16:00:00Z")
+
+    monkeypatch.setattr(AirPulseAPIClient, "_request", _mock_request)
+
+    client = AirPulseAPIClient(base_url="http://testserver")
+    client.get_zone_forecast(
+        zone_id="hebbal",
+        source_type="ground_observation",
+        model_name="random_forest",
+        evaluation_only=True,
+    )
+    client.post_forecast(
+        zone_id="hebbal",
+        source_type="ground_observation",
+        model_name="random_forest",
+        features={"timestamp_utc": "2026-12-12T12:00:00Z", "pm2_5_current": 30.0},
+        evaluation_only=True,
+    )
+    assert captured_calls[0][2]["evaluation_only"] == "true"
+    assert captured_calls[1][3]["evaluation_only"] is True
+
+    app_path = Path(__file__).resolve().parent.parent / "app.py"
+    at = AppTest.from_file(str(app_path), default_timeout=15)
+    at.run()
+    assert not at.exception
+    [b for b in at.sidebar.button if b.key == "nav_forecasting"][0].click().run()
+    assert not at.exception
+
+    all_html = "\n".join(m.value for m in at.markdown)
+    assert "Early Pilot" in all_html
+    assert "8.56" in all_html
+    assert "8.85" in all_html
+    assert "v20261212T151134Z_9ceb74dc" in all_html
+    assert any("whitefield" in str(w.value).lower() for w in at.warning)
+    assert any("evaluation_only" in cb.label for cb in at.checkbox)
+    # Standby card with zero production-eligible models must NOT display a Healthy badge
+    standby_cards = [m.value for m in at.markdown if "Forecast Standby" in m.value]
+    assert len(standby_cards) == 1
+    assert ">Healthy<" not in standby_cards[0]
+    assert "Early Pilot" in standby_cards[0]
+
+
+def test_m12_1_forecasting_standby_benchmark_and_422_gate_message(monkeypatch) -> None:
+    """Verify standby card never claims Healthy without production models and 422 message is accurate."""
+    from frontend.services.api_client import APIResult, AirPulseAPIClient
+
+    def _mock_request(self, method, path, *, params=None, json_body=None):  # noqa: ARG001
+        if path == "/api/v1/health":
+            return APIResult(
+                True,
+                200,
+                {
+                    "status": "healthy",
+                    "application": "AirPulse",
+                    "version": "0.1.0",
+                    "environment": "test",
+                    "checked_at_utc": "2026-12-12T16:00:00Z",
+                    "components": {"database": {"status": "healthy", "details": {}}},
+                },
+                None,
+                None,
+                "2026-12-12T16:00:00Z",
+            )
+        if path == "/api/v1/zones":
+            return APIResult(
+                True,
+                200,
+                {
+                    "count": 1,
+                    "zones": [
+                        {"zone_id": "hebbal", "name": "Hebbal", "latitude": 13.03, "longitude": 77.59}
+                    ],
+                },
+                None,
+                None,
+                "2026-12-12T16:00:00Z",
+            )
+        if path.startswith("/api/v1/models"):
+            return APIResult(
+                True,
+                200,
+                {
+                    "source_type": "ground_observation",
+                    "status": "unvalidated_artifacts",
+                    "available_model_count": 2,
+                    "production_eligible_count": 0,
+                    "models": {
+                        "persistence": {
+                            "artifact_exists": True,
+                            "load_succeeded": True,
+                            "production_eligible": False,
+                            "pilot_eligible": False,
+                            "quality_status": "benchmark_only",
+                            "quality_reasons": ["Persistence is benchmark reference only."],
+                            "model_version": "v_pers",
+                            "training_timestamp_utc": "2026-12-12T15:11:34Z",
+                            "zones_trained": ["hebbal"],
+                            "uncovered_zones": [],
+                            "evaluation_metrics": {"validation": {}, "test": {}},
+                        }
+                    },
+                },
+                None,
+                None,
+                "2026-12-12T16:00:00Z",
+            )
+        if path.startswith("/api/v1/monitoring/latest"):
+            return APIResult(
+                True,
+                200,
+                {"data_sufficiency": {"observed_distinct_hours": 100, "required_hours": 72}},
+                None,
+                None,
+                "2026-12-12T16:00:00Z",
+            )
+        if path.startswith("/api/v1/forecast"):
+            return APIResult(
+                False,
+                422,
+                None,
+                "model_not_production_eligible",
+                "Model 'random_forest' is 'early_pilot' and not production eligible.",
+                "2026-12-12T16:00:00Z",
+            )
+        return APIResult(False, 404, None, "not_found", "Missing", "2026-12-12T16:00:00Z")
+
+    monkeypatch.setattr(AirPulseAPIClient, "_request", _mock_request)
+    app_path = Path(__file__).resolve().parent.parent / "app.py"
+    at = AppTest.from_file(str(app_path), default_timeout=15)
+    at.run()
+    assert not at.exception
+    [b for b in at.sidebar.button if b.key == "nav_forecasting"][0].click().run()
+    assert not at.exception
+
+    standby_cards = [m.value for m in at.markdown if "Forecast Standby" in m.value]
+    assert len(standby_cards) == 1
+    assert ">Healthy<" not in standby_cards[0]
+    assert "Benchmark Only" in standby_cards[0]
+
+    gen_btn = [b for b in at.button if "Generate +3h" in b.label][0]
+    gen_btn.click().run()
+    assert not at.exception
+
+    gate_cards = [m.value for m in at.markdown if "Model Blocked by Production Quality Gate" in m.value]
+    assert len(gate_cards) == 1
+    assert "sufficiency threshold" not in gate_cards[0]
+    assert "production quality gates" in gate_cards[0]

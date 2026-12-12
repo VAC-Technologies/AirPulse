@@ -20,6 +20,7 @@ from backend.app.config import Settings
 from backend.app.features.pipeline import FeatureEngineeringPipeline
 from backend.app.models.artifacts import ModelArtifactStore
 from backend.app.models.data import InsufficientDataError
+from backend.app.models.evaluation import ModelQualityAssessment, assess_artifact_from_store
 from backend.app.models.predictor import InvalidFeatureInputError, PM25Predictor
 
 router = APIRouter(prefix="/api/v1", tags=["Forecasting"], responses=COMMON_ERROR_RESPONSES)
@@ -98,24 +99,75 @@ def _select_gold_feature_row(
     return selected.to_dict()
 
 
+def _load_quality_assessment(
+    store: ModelArtifactStore,
+    *,
+    source_type: str,
+    model_name: str,
+    metadata: dict[str, Any],
+) -> ModelQualityAssessment:
+    return assess_artifact_from_store(
+        store,
+        source_type=source_type,
+        model_name=model_name,
+        metadata=metadata,
+    )
+
+
+def _enforce_model_eligibility(
+    *,
+    assessment: ModelQualityAssessment,
+    source_type: str,
+    model_name: str,
+    model_version: str,
+    evaluation_only: bool,
+) -> None:
+    if assessment.production_eligible or evaluation_only:
+        return
+    reason_summary = "; ".join(assessment.reasons) if assessment.reasons else assessment.quality_status
+    raise AirPulseAPIError(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        code="model_not_production_eligible",
+        message=(
+            f"Model '{model_name}' (version={model_version}) for source_type={source_type!r} "
+            f"is '{assessment.quality_status}' and not production eligible: {reason_summary}. "
+            "Pass evaluation_only=true to invoke this model explicitly for evaluation or benchmarking."
+        ),
+        details={
+            "source_type": source_type,
+            "model_name": model_name,
+            "model_version": model_version,
+            "quality_status": assessment.quality_status,
+            "production_eligible": assessment.production_eligible,
+            "pilot_eligible": assessment.pilot_eligible,
+            "reasons": assessment.reasons,
+            "evaluation_only_supported": True,
+        },
+    )
+
+
 def _to_forecast_response(
     *,
     predictor: PM25Predictor,
+    assessment: ModelQualityAssessment,
+    evaluation_only: bool,
     row: dict[str, Any],
     feature_source: str,
 ) -> ForecastResponse:
     prediction = predictor.predict_one(row)
-    artifact_meta = predictor.metadata
-    eval_test = (artifact_meta.get("evaluation_metrics") or {}).get("test")
-    has_valid_eval = bool(
-        isinstance(eval_test, dict)
-        and eval_test.get("mae") is not None
-        and eval_test.get("rmse") is not None
-    )
-    production_eligible = bool(
-        artifact_meta.get("is_dataset_sufficient", False) and has_valid_eval
-    )
     warnings = list(prediction.metadata.get("warnings") or [])
+    if evaluation_only and not assessment.production_eligible:
+        warnings.append(
+            f"evaluation_only mode enabled for '{assessment.quality_status}' model "
+            f"'{prediction.model_name}' ({prediction.model_version}): "
+            f"{'; '.join(assessment.reasons) if assessment.reasons else 'not production eligible'}."
+        )
+    if assessment.uncovered_zones and prediction.zone_id in assessment.uncovered_zones:
+        warnings.append(
+            f"Zone '{prediction.zone_id}' had no training/evaluation coverage in this "
+            f"{prediction.source_type} artifact (uncovered zones: {', '.join(assessment.uncovered_zones)})."
+        )
+    warnings = list(dict.fromkeys(warnings))
 
     return ForecastResponse(
         zone_id=prediction.zone_id,
@@ -127,8 +179,12 @@ def _to_forecast_response(
         unit=prediction.unit,
         model_name=prediction.model_name,
         model_version=prediction.model_version,
-        production_eligible=production_eligible,
+        production_eligible=assessment.production_eligible,
+        quality_status=assessment.quality_status,
+        pilot_eligible=assessment.pilot_eligible,
+        evaluation_only=evaluation_only,
         feature_source=feature_source,
+        uncovered_zones=assessment.uncovered_zones,
         warnings=warnings,
         metadata=prediction.metadata,
     )
@@ -165,6 +221,13 @@ def get_zone_forecast(
         default=None,
         description="Optional exact UTC origin timestamp (defaults to latest available row).",
     ),
+    evaluation_only: bool = Query(
+        default=False,
+        description=(
+            "Explicit opt-in to run benchmark_only, early_pilot, or failed_quality_gate models "
+            "for evaluation; otherwise only production_eligible models are served."
+        ),
+    ),
     settings: Settings = Depends(get_app_settings),
     engine: Engine = Depends(get_db_engine),
     store: ModelArtifactStore = Depends(get_artifact_store),
@@ -191,6 +254,20 @@ def get_zone_forecast(
             ),
         )
 
+    assessment = _load_quality_assessment(
+        store,
+        source_type=validated_source,
+        model_name=validated_model,
+        metadata=artifact.metadata,
+    )
+    _enforce_model_eligibility(
+        assessment=assessment,
+        source_type=validated_source,
+        model_name=validated_model,
+        model_version=artifact.model_version,
+        evaluation_only=evaluation_only,
+    )
+
     row = _select_gold_feature_row(
         engine=engine,
         settings=settings,
@@ -201,6 +278,8 @@ def get_zone_forecast(
     )
     return _to_forecast_response(
         predictor=predictor,
+        assessment=assessment,
+        evaluation_only=evaluation_only,
         row=row,
         feature_source="gold_database",
     )
@@ -243,6 +322,20 @@ def post_forecast(
             ),
         )
 
+    assessment = _load_quality_assessment(
+        store,
+        source_type=validated_source,
+        model_name=validated_model,
+        metadata=artifact.metadata,
+    )
+    _enforce_model_eligibility(
+        assessment=assessment,
+        source_type=validated_source,
+        model_name=validated_model,
+        model_version=artifact.model_version,
+        evaluation_only=payload.evaluation_only,
+    )
+
     if payload.features is not None:
         row = dict(payload.features)
         if "zone_id" in row and str(row["zone_id"]).strip() != validated_zone:
@@ -271,6 +364,8 @@ def post_forecast(
 
     return _to_forecast_response(
         predictor=predictor,
+        assessment=assessment,
+        evaluation_only=payload.evaluation_only,
         row=row,
         feature_source=feature_source,
     )

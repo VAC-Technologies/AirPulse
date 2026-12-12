@@ -15,6 +15,7 @@ from backend.app.api.schemas import (
 )
 from backend.app.models.artifacts import ModelArtifactError, ModelArtifactStore, ModelNotFoundError
 from backend.app.models.data import VALID_SOURCE_TYPES
+from backend.app.models.evaluation import assess_artifact_from_store
 from backend.app.monitoring.model_health import evaluate_model_health
 
 router = APIRouter(prefix="/api/v1", tags=["Models"], responses=COMMON_ERROR_RESPONSES)
@@ -63,11 +64,16 @@ def _build_model_detail(
             single.is_dataset_sufficient and single.has_valid_evaluation
         ),
         production_eligible=single.production_eligible,
+        quality_status=single.quality_status,
+        pilot_eligible=single.pilot_eligible,
+        quality_reasons=single.quality_reasons,
         degradation_status=single.degradation_status,
         model_version=single.model_version,
         training_timestamp_utc=single.training_timestamp_utc,
         horizon_hours=metadata.get("horizon_hours"),
         feature_columns=list(metadata.get("feature_columns") or []),
+        zones_trained=single.zones_trained,
+        uncovered_zones=single.uncovered_zones,
         data_time_range=metadata.get("data_time_range"),
         dataset_row_counts=metadata.get("dataset_row_counts"),
         evaluation_metrics=metadata.get("evaluation_metrics"),
@@ -164,6 +170,9 @@ def get_model_detail(
             version=version,
         )
         meta = loaded.metadata
+        load_succeeded = hasattr(loaded.estimator, "predict")
+        source_ok = meta.get("source_type") == validated_source
+        feature_ok = bool(meta.get("feature_columns"))
         eval_test = (meta.get("evaluation_metrics") or {}).get("test")
         has_valid_eval = bool(
             isinstance(eval_test, dict)
@@ -171,31 +180,60 @@ def get_model_detail(
             and eval_test.get("rmse") is not None
         )
         is_sufficient = bool(meta.get("is_dataset_sufficient", False))
-        prod_ok = bool(hasattr(loaded.estimator, "predict") and is_sufficient and has_valid_eval)
+
+        assessment = assess_artifact_from_store(
+            store,
+            source_type=validated_source,
+            model_name=validated_model,
+            metadata=meta,
+        )
+        is_compatible = bool(load_succeeded and source_ok and feature_ok)
+        prod_ok = bool(is_compatible and assessment.production_eligible)
+        pilot_ok = bool(is_compatible and assessment.pilot_eligible)
+        if not is_compatible:
+            status_value = "unhealthy"
+        elif prod_ok:
+            status_value = "healthy"
+        elif assessment.quality_status == "early_pilot":
+            status_value = "early_pilot"
+        elif assessment.quality_status == "benchmark_only":
+            status_value = "benchmark_only"
+        else:
+            status_value = "unvalidated_artifact"
+        warnings = list(dict.fromkeys([*list(meta.get("sufficiency_warnings") or []), *assessment.warnings]))
         return ModelDetailResponse(
             model_name=validated_model,
             source_type=validated_source,  # type: ignore[arg-type]
-            status="healthy" if prod_ok else "unvalidated_artifact",
+            status=status_value,
             artifact_exists=True,
             metadata_valid=True,
-            load_succeeded=hasattr(loaded.estimator, "predict"),
-            source_type_compatible=meta.get("source_type") == validated_source,
-            feature_compatible=bool(meta.get("feature_columns")),
+            load_succeeded=load_succeeded,
+            source_type_compatible=source_ok,
+            feature_compatible=feature_ok,
             has_sufficient_evaluation_evidence=bool(is_sufficient and has_valid_eval),
             production_eligible=prod_ok,
+            quality_status=assessment.quality_status,
+            pilot_eligible=pilot_ok,
+            quality_reasons=assessment.reasons,
             degradation_status=(
                 "validated_baseline_available"
                 if prod_ok
-                else "undetermined_insufficient_ground_truth"
+                else (
+                    "pilot_quality_validation_warnings"
+                    if pilot_ok
+                    else "undetermined_insufficient_ground_truth"
+                )
             ),
             model_version=loaded.model_version,
             training_timestamp_utc=meta.get("training_timestamp_utc"),
             horizon_hours=meta.get("horizon_hours"),
             feature_columns=list(meta.get("feature_columns") or []),
+            zones_trained=assessment.zones_trained,
+            uncovered_zones=assessment.uncovered_zones,
             data_time_range=meta.get("data_time_range"),
             dataset_row_counts=meta.get("dataset_row_counts"),
             evaluation_metrics=meta.get("evaluation_metrics"),
-            warnings=list(meta.get("sufficiency_warnings") or []),
+            warnings=warnings,
             errors=[],
         )
 

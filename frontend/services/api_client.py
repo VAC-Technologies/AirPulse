@@ -183,17 +183,21 @@ class AirPulseAPIClient:
         model_name: str = "random_forest",
         model_version: str = "latest",
         horizon_hours: int = 3,
+        evaluation_only: bool = False,
     ) -> APIResult:
         validated = validate_source_type(source_type)
+        params: dict[str, Any] = {
+            "source_type": validated,
+            "model_name": model_name,
+            "model_version": model_version,
+            "horizon_hours": horizon_hours,
+        }
+        if evaluation_only:
+            params["evaluation_only"] = "true"
         return self._request(
             "GET",
             f"/api/v1/forecast/{zone_id}",
-            params={
-                "source_type": validated,
-                "model_name": model_name,
-                "model_version": model_version,
-                "horizon_hours": horizon_hours,
-            },
+            params=params,
         )
 
     def post_forecast(
@@ -205,6 +209,7 @@ class AirPulseAPIClient:
         horizon_hours: int = 3,
         features: dict[str, Any] | None = None,
         timestamp_utc: str | None = None,
+        evaluation_only: bool = False,
     ) -> APIResult:
         validated = validate_source_type(source_type)
         body: dict[str, Any] = {
@@ -213,6 +218,8 @@ class AirPulseAPIClient:
             "model_name": model_name,
             "horizon_hours": horizon_hours,
         }
+        if evaluation_only:
+            body["evaluation_only"] = True
         if features is not None:
             body["features"] = features
         if timestamp_utc is not None:

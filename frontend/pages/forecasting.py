@@ -90,6 +90,14 @@ def render_forecasting_page(
                 except json.JSONDecodeError as exc:
                     st.error(f"Invalid JSON payload: {exc}")
 
+            evaluation_only = st.checkbox(
+                "Evaluation / Benchmark Mode (evaluation_only)",
+                value=False,
+                help=(
+                    "Required opt-in to invoke non-production-eligible models "
+                    "(e.g., early_pilot or benchmark_only persistence)."
+                ),
+            )
             run_btn = st.button("Generate +3h PM2.5 Forecast", type="primary", use_container_width=True)
 
         # Model Inventory Readiness summary for active source_type
@@ -114,22 +122,45 @@ def render_forecasting_page(
     with col_right:
         selected_info = models_dict.get(model_choice) or {}
         if selected_info:
+            quality_status = str(selected_info.get("quality_status") or selected_info.get("status") or "unknown")
+            eval_metrics = selected_info.get("evaluation_metrics") or {}
+            val_metrics = eval_metrics.get("validation") or {}
+            test_metrics = eval_metrics.get("test") or {}
+            zones_trained = list(selected_info.get("zones_trained") or [])
+            uncovered_zones = list(selected_info.get("uncovered_zones") or [])
+            quality_reasons = list(selected_info.get("quality_reasons") or [])
             render_html(
                 f"""
                 <div class="ap-card">
                   <div class="ap-card-header">
                     <span class="ap-card-title">Model Details: {escape(model_choice)}</span>
-                    {status_pill_html(selected_info.get("status"))}
+                    {status_pill_html(quality_status)}
                   </div>
                   <div style="font-size:0.82rem; color:{PALETTE["text_secondary"]}; line-height:1.6;">
                     <div>Artifact exists: <strong>{selected_info.get("artifact_exists")}</strong> ·
-                    Loadable: <strong>{selected_info.get("load_succeeded")}</strong> ·
-                    Production eligible: <strong>{selected_info.get("production_eligible")}</strong></div>
-                    <div>Model version: <code>{escape(str(selected_info.get("model_version") or "none"))}</code></div>
+                    Production eligible: <strong>{selected_info.get("production_eligible")}</strong> ·
+                    Early pilot: <strong>{selected_info.get("pilot_eligible", False)}</strong></div>
+                    <div>Version: <code>{escape(str(selected_info.get("model_version") or "none"))}</code> ·
+                    Last Trained: <strong>{escape(format_timestamp(selected_info.get("training_timestamp_utc"), tz_mode=tz_mode))}</strong></div>
+                    <div>Validation — MAE: <strong>{escape(format_metric_value(val_metrics.get("mae"), unit="ug/m3", decimals=2))}</strong> ·
+                    RMSE: <strong>{escape(format_metric_value(val_metrics.get("rmse"), unit="ug/m3", decimals=2))}</strong> ·
+                    R²: <strong>{escape(format_metric_value(val_metrics.get("r2"), unit="", decimals=3))}</strong></div>
+                    <div>Test — MAE: <strong>{escape(format_metric_value(test_metrics.get("mae"), unit="ug/m3", decimals=2))}</strong> ·
+                    RMSE: <strong>{escape(format_metric_value(test_metrics.get("rmse"), unit="ug/m3", decimals=2))}</strong> ·
+                    R²: <strong>{escape(format_metric_value(test_metrics.get("r2"), unit="", decimals=3))}</strong></div>
+                    <div>Zone coverage: <strong>{len(zones_trained)}/{len(zones) if zones else 10}</strong> ·
+                    Uncovered: <strong>{escape(", ".join(uncovered_zones) if uncovered_zones else "none")}</strong></div>
                   </div>
                 </div>
                 """
             )
+            if uncovered_zones:
+                st.warning(
+                    f"Coverage gap for {source_type}: missing training/evaluation observations for "
+                    f"{', '.join(uncovered_zones)}."
+                )
+            if quality_reasons:
+                st.caption("Governance notes: " + " | ".join(str(r) for r in quality_reasons))
 
         if run_btn:
             if input_mode == "Latest Gold DB Features (GET)":
@@ -137,6 +168,7 @@ def render_forecasting_page(
                     zone_id=zone_choice,
                     source_type=source_type,
                     model_name=model_choice,
+                    evaluation_only=evaluation_only,
                 )
             elif custom_features is not None:
                 f_res = client.post_forecast(
@@ -144,6 +176,7 @@ def render_forecasting_page(
                     source_type=source_type,
                     model_name=model_choice,
                     features=custom_features,
+                    evaluation_only=evaluation_only,
                 )
             else:
                 f_res = None
@@ -157,7 +190,14 @@ def render_forecasting_page(
                         decimals=2,
                     )
                     prod_pill = status_pill_html(
-                        "completed" if pred.get("production_eligible") else "unvalidated_artifact"
+                        "validated_production"
+                        if pred.get("production_eligible")
+                        else (pred.get("quality_status") or "unvalidated_artifact")
+                    )
+                    eval_mode_line = (
+                        "<div><strong>Execution Mode:</strong> Evaluation / Benchmark Only (not production eligible)</div>"
+                        if pred.get("evaluation_only") and not pred.get("production_eligible")
+                        else ""
                     )
                     render_html(
                         f"""
@@ -174,6 +214,7 @@ def render_forecasting_page(
                             <div><strong>Forecast For (+{pred['horizon_hours']}h):</strong> {escape(format_timestamp(pred.get('prediction_timestamp_utc'), tz_mode=tz_mode))}</div>
                             <div><strong>Model & Version:</strong> {escape(pred['model_name'])} (<code>{escape(pred['model_version'])}</code>)</div>
                             <div><strong>Feature Source:</strong> {escape(pred['feature_source'])}</div>
+                            {eval_mode_line}
                           </div>
                         </div>
                         """
@@ -181,29 +222,76 @@ def render_forecasting_page(
                     for w in pred.get("warnings") or []:
                         st.warning(w)
                 else:
-                    render_empty_or_unavailable_card(
-                        title="Model Unavailable / Insufficient Training Data",
-                        reason=f_res.error_message or "Forecast request could not be completed.",
-                        status_tag="insufficient_data"
-                        if f_res.status_code in (404, 503)
-                        else "unavailable",
-                        detail_lines=[
+                    is_gate_block = f_res.status_code == 422
+                    detail_lines = (
+                        [
+                            f"Error code: {f_res.error_code} (HTTP {f_res.status_code})",
+                            f"Selected estimator '{model_choice}' did not pass production quality gates for {source_type}.",
+                            "Enable 'Evaluation / Benchmark Mode (evaluation_only)' only for benchmark comparisons or early-pilot evaluation.",
+                        ]
+                        if is_gate_block
+                        else [
                             f"Error code: {f_res.error_code} (HTTP {f_res.status_code})",
                             f"Current observed history ({source_type}): {obs_hrs if obs_hrs is not None else 'not evaluated'}h / {req_hrs}h sufficiency threshold.",
                             "No synthetic or fallback forecast was substituted.",
-                        ],
+                        ]
+                    )
+                    render_empty_or_unavailable_card(
+                        title=(
+                            "Model Blocked by Production Quality Gate"
+                            if is_gate_block
+                            else "Model Unavailable / Insufficient Training Data"
+                        ),
+                        reason=f_res.error_message or "Forecast request could not be completed.",
+                        status_tag=(
+                            "failed_quality_gate"
+                            if is_gate_block
+                            else ("insufficient_data" if f_res.status_code in (404, 503) else "unavailable")
+                        ),
+                        detail_lines=detail_lines,
                     )
         else:
+            avail_count = int(models_data.get("available_model_count") or 0)
+            prod_count = int(models_data.get("production_eligible_count") or 0)
+            has_pilot = any(bool(m.get("pilot_eligible")) for m in models_dict.values())
+            has_benchmark = any(
+                m.get("quality_status") == "benchmark_only" for m in models_dict.values()
+            )
+            if avail_count == 0:
+                standby_status = "no_artifacts"
+                standby_reason = (
+                    "No trained model artifacts exist yet for this source type. "
+                    "Continue historical collection until the 72h sufficiency threshold is met."
+                )
+            elif prod_count > 0:
+                standby_status = "validated_production"
+                standby_reason = (
+                    f"{prod_count} production-eligible model artifact(s) available for {source_type}. "
+                    "Select a zone and click 'Generate +3h PM2.5 Forecast'."
+                )
+            elif has_pilot:
+                standby_status = "early_pilot"
+                standby_reason = (
+                    f"{avail_count} artifact(s) exist for {source_type}, but 0 are production-eligible. "
+                    "Only early-pilot or benchmark models exist; enable Evaluation / Benchmark Mode (evaluation_only) to inspect."
+                )
+            elif has_benchmark:
+                standby_status = "benchmark_only"
+                standby_reason = (
+                    f"Only benchmark reference artifact(s) exist for {source_type}; 0 are production-eligible. "
+                    "Enable Evaluation / Benchmark Mode (evaluation_only) to invoke persistence."
+                )
+            else:
+                standby_status = "unvalidated_artifact"
+                standby_reason = (
+                    f"{avail_count} artifact(s) exist for {source_type}, but 0 passed production quality gates."
+                )
             render_empty_or_unavailable_card(
                 title="Forecast Standby",
-                reason=(
-                    "Select a zone, isolated source classification, and estimator, then click "
-                    "'Generate +3h PM2.5 Forecast'. If no trained model exists yet (< 72h data), "
-                    "the dashboard reports the exact backend reason without inventing numbers."
-                ),
-                status_tag="no_artifacts" if models_data.get("available_model_count", 0) == 0 else "healthy",
+                reason=standby_reason,
+                status_tag=standby_status,
                 detail_lines=[
                     f"Data sufficiency ({source_type}): {obs_hrs if obs_hrs is not None else '?'}h / {req_hrs}h",
-                    f"Saved artifacts: {models_data.get('available_model_count', 0)} | Production eligible: {models_data.get('production_eligible_count', 0)}",
+                    f"Saved artifacts: {avail_count} | Production eligible: {prod_count}",
                 ],
             )

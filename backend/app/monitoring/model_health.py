@@ -14,6 +14,7 @@ from backend.app.models.artifacts import (
 )
 from backend.app.models.data import validate_source_type
 from backend.app.models.estimators import SUPPORTED_MODEL_NAMES
+from backend.app.models.evaluation import assess_artifact_from_store
 
 
 @dataclass
@@ -36,6 +37,12 @@ class SingleModelHealth:
     has_valid_evaluation: bool = False
     missing_expected_features: list[str] = field(default_factory=list)
     test_metrics: dict[str, Any] | None = None
+    validation_metrics: dict[str, Any] | None = None
+    quality_status: str = "missing"
+    pilot_eligible: bool = False
+    quality_reasons: list[str] = field(default_factory=list)
+    zones_trained: list[str] = field(default_factory=list)
+    uncovered_zones: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
@@ -50,12 +57,18 @@ class SingleModelHealth:
             "source_type_compatible": self.source_type_compatible,
             "feature_compatible": self.feature_compatible,
             "production_eligible": self.production_eligible,
+            "pilot_eligible": self.pilot_eligible,
+            "quality_status": self.quality_status,
+            "quality_reasons": self.quality_reasons,
+            "zones_trained": self.zones_trained,
+            "uncovered_zones": self.uncovered_zones,
             "degradation_status": self.degradation_status,
             "model_version": self.model_version,
             "training_timestamp_utc": self.training_timestamp_utc,
             "is_dataset_sufficient": self.is_dataset_sufficient,
             "has_valid_evaluation": self.has_valid_evaluation,
             "missing_expected_features": self.missing_expected_features,
+            "validation_metrics": self.validation_metrics,
             "test_metrics": self.test_metrics,
             "warnings": self.warnings,
             "errors": self.errors,
@@ -112,6 +125,7 @@ def evaluate_model_health(
 
     available_count = 0
     eligible_count = 0
+    benchmark_count = 0
     unhealthy_count = 0
 
     for model_name in targets:
@@ -194,6 +208,7 @@ def evaluate_model_health(
 
         is_sufficient = bool(meta.get("is_dataset_sufficient", False))
         eval_block = meta.get("evaluation_metrics") or {}
+        val_metrics = eval_block.get("validation")
         test_metrics = eval_block.get("test")
         has_valid_eval = bool(
             isinstance(test_metrics, dict)
@@ -201,38 +216,48 @@ def evaluate_model_health(
             and test_metrics.get("rmse") is not None
         )
 
-        if not is_sufficient:
-            m_warnings.append(
-                "Model artifact was trained on insufficient historical data; NOT eligible for production."
-            )
-        if not has_valid_eval:
-            m_warnings.append(
-                "Artifact lacks valid test-set ground-truth metrics; cannot verify performance or degradation."
-            )
-
-        production_eligible = bool(
-            has_predict
-            and source_compat
-            and feature_compat
-            and is_sufficient
-            and has_valid_eval
+        quality = assess_artifact_from_store(
+            store,
+            source_type=resolved_source_type,
+            model_name=model_name,
+            metadata=meta,
         )
+        for reason in quality.reasons:
+            if reason not in m_warnings:
+                m_warnings.append(reason)
+        for qw in quality.warnings:
+            if qw not in m_warnings:
+                m_warnings.append(qw)
 
-        if not has_predict or not source_compat or not feature_compat:
+        is_compatible = bool(has_predict and source_compat and feature_compat)
+        production_eligible = bool(is_compatible and quality.production_eligible)
+        pilot_eligible = bool(is_compatible and quality.pilot_eligible)
+
+        if not is_compatible:
             m_status = "unhealthy"
             unhealthy_count += 1
             errors.extend(m_errors)
         elif production_eligible:
             m_status = "healthy"
             eligible_count += 1
+        elif quality.quality_status == "early_pilot":
+            m_status = "early_pilot"
+            warnings.extend(m_warnings)
+        elif quality.quality_status == "benchmark_only":
+            m_status = "benchmark_only"
+            benchmark_count += 1
         else:
             m_status = "unvalidated_artifact"
             warnings.extend(m_warnings)
 
         degradation_status = (
             "validated_baseline_available"
-            if is_sufficient and has_valid_eval
-            else "undetermined_insufficient_ground_truth"
+            if production_eligible
+            else (
+                "pilot_quality_validation_warnings"
+                if pilot_eligible
+                else "undetermined_insufficient_ground_truth"
+            )
         )
 
         per_model[model_name] = SingleModelHealth(
@@ -245,13 +270,19 @@ def evaluate_model_health(
             source_type_compatible=source_compat,
             feature_compatible=feature_compat,
             production_eligible=production_eligible,
+            pilot_eligible=pilot_eligible,
+            quality_status=quality.quality_status,
+            quality_reasons=quality.reasons,
+            zones_trained=quality.zones_trained,
+            uncovered_zones=quality.uncovered_zones,
             degradation_status=degradation_status,
             model_version=loaded.model_version,
             training_timestamp_utc=meta.get("training_timestamp_utc"),
             is_dataset_sufficient=is_sufficient,
             has_valid_evaluation=has_valid_eval,
             missing_expected_features=missing_features,
-            test_metrics=test_metrics,
+            validation_metrics=val_metrics if isinstance(val_metrics, dict) else None,
+            test_metrics=test_metrics if isinstance(test_metrics, dict) else None,
             warnings=m_warnings,
             errors=m_errors,
         )
@@ -263,10 +294,11 @@ def evaluate_model_health(
         warnings.append(f"No trained model artifacts exist yet for {resolved_source_type}.")
     elif eligible_count == 0:
         summary_status = "unvalidated_artifacts"
-        warnings.append(
-            f"{available_count} artifact(s) exist for {resolved_source_type}, but 0 are production-eligible."
-        )
-    elif eligible_count < available_count:
+        if benchmark_count < available_count:
+            warnings.append(
+                f"{available_count} artifact(s) exist for {resolved_source_type}, but 0 are production-eligible."
+            )
+    elif (eligible_count + benchmark_count) < available_count:
         summary_status = "warning"
     else:
         summary_status = "healthy"

@@ -143,14 +143,22 @@ def render_model_monitoring_page(
         )
         model_rows = []
         for mname, minfo in sorted((mh.get("models") or {}).items()):
+            val_m = minfo.get("validation_metrics") or {}
+            test_m = minfo.get("test_metrics") or {}
+            uncovered = minfo.get("uncovered_zones") or []
             model_rows.append(
                 {
                     "Model": mname,
-                    "Status": minfo.get("status"),
-                    "Available": minfo.get("artifact_available"),
-                    "Compatible": minfo.get("source_type_compatible") and minfo.get("feature_compatible"),
+                    "Quality Status": minfo.get("quality_status") or minfo.get("status"),
                     "Prod Eligible": minfo.get("production_eligible"),
+                    "Early Pilot": minfo.get("pilot_eligible", False),
+                    "Val MAE": round(val_m["mae"], 3) if isinstance(val_m.get("mae"), (int, float)) else None,
+                    "Val R2": round(val_m["r2"], 3) if isinstance(val_m.get("r2"), (int, float)) else None,
+                    "Test MAE": round(test_m["mae"], 3) if isinstance(test_m.get("mae"), (int, float)) else None,
+                    "Test R2": round(test_m["r2"], 3) if isinstance(test_m.get("r2"), (int, float)) else None,
+                    "Uncovered Zones": ", ".join(uncovered) if uncovered else "none",
                     "Version": minfo.get("model_version") or "Not yet trained",
+                    "Last Trained": format_timestamp(minfo.get("training_timestamp_utc"), tz_mode=tz_mode),
                 }
             )
         if model_rows:

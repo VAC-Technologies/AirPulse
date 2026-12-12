@@ -78,16 +78,18 @@ def _build_isolated_test_env(tmp_path: Path) -> tuple[TestClient, Path, Path, Pa
     store = ModelArtifactStore(models_dir)
     pipeline = ForecastTrainingPipeline(artifact_store=store)
 
+    from backend.app.config.zones import BENGALURU_ZONES
+
     valid_forecast_df = _build_synthetic_feature_frame(
         hours=96,
-        zones=("central_bengaluru", "hebbal"),
+        zones=tuple(z.zone_id for z in BENGALURU_ZONES),
         source="openmeteo_air_quality",
         source_type="model_forecast",
     )
     pipeline.train_for_source_type(
         valid_forecast_df,
         source_type="model_forecast",
-        model_names=("random_forest",),
+        model_names=("persistence", "random_forest"),
         config=TrainingConfig(min_sufficient_hours=48, min_partition_rows=10, min_r2_samples=15),
     )
 
@@ -252,10 +254,14 @@ def test_forecast_get_post_validation_source_isolation_and_errors(tmp_path: Path
     """Verify GET/POST forecasting routes, error codes, and strict source isolation."""
     client, models_dir, _, _ = _build_isolated_test_env(tmp_path)
 
-    # GET ground_observation persistence forecast backed by isolated Gold DB
+    # GET ground_observation persistence forecast with explicit evaluation_only opt-in
     r_get = client.get(
         "/api/v1/forecast/central_bengaluru",
-        params={"source_type": "ground_observation", "model_name": "persistence"},
+        params={
+            "source_type": "ground_observation",
+            "model_name": "persistence",
+            "evaluation_only": "true",
+        },
     )
     assert r_get.status_code == 200
     body = r_get.json()
@@ -264,6 +270,8 @@ def test_forecast_get_post_validation_source_isolation_and_errors(tmp_path: Path
     assert body["model_name"] == "persistence"
     assert body["horizon_hours"] == 3
     assert body["production_eligible"] is False
+    assert body["quality_status"] == "insufficient_data"
+    assert body["evaluation_only"] is True
     assert body["feature_source"] == "gold_database"
 
     # POST model_forecast random_forest forecast using supplied payload features
@@ -309,7 +317,11 @@ def test_forecast_get_post_validation_source_isolation_and_errors(tmp_path: Path
     # Uncovered zone with no Gold DB rows -> 503 insufficient_data
     r_no_data = client.get(
         "/api/v1/forecast/whitefield",
-        params={"source_type": "ground_observation", "model_name": "persistence"},
+        params={
+            "source_type": "ground_observation",
+            "model_name": "persistence",
+            "evaluation_only": "true",
+        },
     )
     assert r_no_data.status_code == 503
     assert r_no_data.json()["error"]["code"] == "insufficient_data"
@@ -432,3 +444,152 @@ def test_monitoring_endpoints_and_openapi_docs(tmp_path: Path) -> None:
 
     assert client.get("/docs").status_code == 200
     assert client.get("/redoc").status_code == 200
+
+
+def test_m12_model_governance_selection_blocking_and_coverage(tmp_path: Path) -> None:
+    """Verify API blocks non-production artifacts unless evaluation_only=True and surfaces zone coverage."""
+    import json
+
+    from backend.app.models.artifacts import ModelArtifactStore
+    from backend.app.models.trainer import ForecastTrainingPipeline, TrainingConfig
+
+    client, models_dir, _, _ = _build_isolated_test_env(tmp_path)
+    store = ModelArtifactStore(models_dir)
+    pipeline = ForecastTrainingPipeline(artifact_store=store)
+
+    df = _build_synthetic_feature_frame(
+        hours=96,
+        zones=("central_bengaluru", "hebbal"),
+        source="openmeteo_air_quality",
+        source_type="model_forecast",
+    )
+    pipeline.train_for_source_type(
+        df,
+        source_type="model_forecast",
+        model_names=("linear_regression",),
+        config=TrainingConfig(min_sufficient_hours=48, min_partition_rows=10, min_r2_samples=15),
+    )
+
+    # Mutate isolated test metadata for linear_regression so it clearly fails quality gate
+    loaded_lr = store.load_artifact(
+        source_type="model_forecast",
+        model_name="linear_regression",
+        version="latest",
+    )
+    lr_meta_file = loaded_lr.artifact_dir / "metadata.json"
+    lr_meta = json.loads(lr_meta_file.read_text(encoding="utf-8"))
+    lr_meta["evaluation_metrics"]["test"]["r2"] = -2.5
+    lr_meta["evaluation_metrics"]["test"]["mae"] = 99.0
+    lr_meta_file.write_text(json.dumps(lr_meta, indent=2), encoding="utf-8")
+
+    # 1. Model catalog marks failed_quality_gate and preserves production_eligible=False + uncovered_zones
+    r_lr_detail = client.get("/api/v1/models/model_forecast/linear_regression")
+    assert r_lr_detail.status_code == 200
+    lr_detail = r_lr_detail.json()
+    assert lr_detail["quality_status"] == "failed_quality_gate"
+    assert lr_detail["production_eligible"] is False
+    assert "whitefield" in lr_detail["uncovered_zones"]
+
+    # Explicit version lookup also enforces quality gate
+    r_lr_ver = client.get(
+        "/api/v1/models/model_forecast/linear_regression",
+        params={"version": loaded_lr.model_version},
+    )
+    assert r_lr_ver.status_code == 200
+    assert r_lr_ver.json()["quality_status"] == "failed_quality_gate"
+    assert r_lr_ver.json()["production_eligible"] is False
+
+    # 2. Default forecast without evaluation_only blocks insufficient/failed/benchmark artifacts
+    r_block_get = client.get(
+        "/api/v1/forecast/central_bengaluru",
+        params={"source_type": "ground_observation", "model_name": "persistence"},
+    )
+    assert r_block_get.status_code == 422
+    assert r_block_get.json()["error"]["code"] == "model_not_production_eligible"
+
+    r_block_post = client.post(
+        "/api/v1/forecast",
+        json={
+            "zone_id": "central_bengaluru",
+            "source_type": "model_forecast",
+            "model_name": "linear_regression",
+            "features": {"timestamp_utc": "2026-12-10T12:00:00Z", "pm2_5_current": 30.0},
+        },
+    )
+    assert r_block_post.status_code == 422
+    assert r_block_post.json()["error"]["code"] == "model_not_production_eligible"
+
+    # 3. Opting in with evaluation_only=True executes and emits uncovered-zone warning for whitefield
+    r_eval_post = client.post(
+        "/api/v1/forecast",
+        json={
+            "zone_id": "whitefield",
+            "source_type": "model_forecast",
+            "model_name": "linear_regression",
+            "evaluation_only": True,
+            "features": {"timestamp_utc": "2026-12-10T12:00:00Z", "pm2_5_current": 30.0},
+        },
+    )
+    assert r_eval_post.status_code == 200
+    eval_body = r_eval_post.json()
+    assert eval_body["production_eligible"] is False
+    assert eval_body["quality_status"] == "failed_quality_gate"
+    assert eval_body["evaluation_only"] is True
+    assert "whitefield" in eval_body["uncovered_zones"]
+    assert any("whitefield" in w.lower() for w in eval_body["warnings"])
+    assert any("evaluation_only" in w.lower() for w in eval_body["warnings"])
+
+    # 4. Persistence baseline retraining (version/window mismatch) causes old RF candidate to fail closed!
+    rf_loaded = store.load_artifact(
+        source_type="model_forecast",
+        model_name="random_forest",
+        version="latest",
+    )
+    pers_loaded = store.load_artifact(
+        source_type="model_forecast",
+        model_name="persistence",
+        version="latest",
+    )
+    pers_meta_file = pers_loaded.artifact_dir / "metadata.json"
+    pers_meta = json.loads(pers_meta_file.read_text(encoding="utf-8"))
+    # Simulate persistence retrained on a different window (so no saved persistence aligns with RF)
+    pers_meta["data_time_range"] = {
+        "start_utc": "2026-12-20T00:00:00+00:00",
+        "end_utc": "2026-12-25T00:00:00+00:00",
+    }
+    pers_meta_file.write_text(json.dumps(pers_meta, indent=2), encoding="utf-8")
+
+    r_rf_misaligned = client.get("/api/v1/models/model_forecast/random_forest")
+    assert r_rf_misaligned.status_code == 200
+    assert r_rf_misaligned.json()["quality_status"] == "failed_quality_gate"
+    assert r_rf_misaligned.json()["production_eligible"] is False
+    assert any("evaluation window" in r.lower() for r in r_rf_misaligned.json()["quality_reasons"])
+
+    r_rf_blocked = client.post(
+        "/api/v1/forecast",
+        json={
+            "zone_id": "hebbal",
+            "source_type": "model_forecast",
+            "model_name": "random_forest",
+            "model_version": rf_loaded.model_version,
+            "features": {"timestamp_utc": "2026-12-10T12:00:00Z", "pm2_5_current": 30.0},
+        },
+    )
+    assert r_rf_blocked.status_code == 422
+    assert r_rf_blocked.json()["error"]["code"] == "model_not_production_eligible"
+
+    # Explicit evaluation_only still never flips production_eligible to True
+    r_rf_eval = client.post(
+        "/api/v1/forecast",
+        json={
+            "zone_id": "hebbal",
+            "source_type": "model_forecast",
+            "model_name": "random_forest",
+            "model_version": rf_loaded.model_version,
+            "evaluation_only": True,
+            "features": {"timestamp_utc": "2026-12-10T12:00:00Z", "pm2_5_current": 30.0},
+        },
+    )
+    assert r_rf_eval.status_code == 200
+    assert r_rf_eval.json()["production_eligible"] is False
+    assert r_rf_eval.json()["evaluation_only"] is True

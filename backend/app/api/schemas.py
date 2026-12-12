@@ -111,6 +111,13 @@ class ForecastRequest(BaseModel):
         default=None,
         description="Optional feature dictionary for direct inference; if omitted, uses latest Gold features.",
     )
+    evaluation_only: bool = Field(
+        default=False,
+        description=(
+            "Explicit opt-in to invoke non-production-eligible models (e.g., early_pilot or "
+            "benchmark_only persistence) for evaluation."
+        ),
+    )
 
 
 class ForecastResponse(BaseModel):
@@ -126,7 +133,11 @@ class ForecastResponse(BaseModel):
     model_name: str
     model_version: str
     production_eligible: bool
+    quality_status: str = "unknown"
+    pilot_eligible: bool = False
+    evaluation_only: bool = False
     feature_source: str = Field(..., description="'request_payload' or 'gold_database'.")
+    uncovered_zones: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
@@ -144,11 +155,16 @@ class ModelDetailResponse(BaseModel):
     feature_compatible: bool
     has_sufficient_evaluation_evidence: bool
     production_eligible: bool
+    quality_status: str = "unknown"
+    pilot_eligible: bool = False
+    quality_reasons: list[str] = Field(default_factory=list)
     degradation_status: str
     model_version: str | None = None
     training_timestamp_utc: str | None = None
     horizon_hours: int | None = None
     feature_columns: list[str] = Field(default_factory=list)
+    zones_trained: list[str] = Field(default_factory=list)
+    uncovered_zones: list[str] = Field(default_factory=list)
     data_time_range: dict[str, Any] | None = None
     dataset_row_counts: dict[str, Any] | None = None
     evaluation_metrics: dict[str, Any] | None = None
