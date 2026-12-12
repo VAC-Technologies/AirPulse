@@ -151,7 +151,7 @@ def render_model_monitoring_page(
                     "Model": mname,
                     "Quality Status": minfo.get("quality_status") or minfo.get("status"),
                     "Prod Eligible": minfo.get("production_eligible"),
-                    "Early Pilot": minfo.get("pilot_eligible", False),
+                    "Pilot Eligible": minfo.get("pilot_eligible", False),
                     "Val MAE": round(val_m["mae"], 3) if isinstance(val_m.get("mae"), (int, float)) else None,
                     "Val R2": round(val_m["r2"], 3) if isinstance(val_m.get("r2"), (int, float)) else None,
                     "Test MAE": round(test_m["mae"], 3) if isinstance(test_m.get("mae"), (int, float)) else None,

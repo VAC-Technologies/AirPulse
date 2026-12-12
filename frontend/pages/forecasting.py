@@ -139,7 +139,7 @@ def render_forecasting_page(
                   <div style="font-size:0.82rem; color:{PALETTE["text_secondary"]}; line-height:1.6;">
                     <div>Artifact exists: <strong>{selected_info.get("artifact_exists")}</strong> ·
                     Production eligible: <strong>{selected_info.get("production_eligible")}</strong> ·
-                    Early pilot: <strong>{selected_info.get("pilot_eligible", False)}</strong></div>
+                    Pilot eligible: <strong>{selected_info.get("pilot_eligible", False)}</strong></div>
                     <div>Version: <code>{escape(str(selected_info.get("model_version") or "none"))}</code> ·
                     Last Trained: <strong>{escape(format_timestamp(selected_info.get("training_timestamp_utc"), tz_mode=tz_mode))}</strong></div>
                     <div>Validation — MAE: <strong>{escape(format_metric_value(val_metrics.get("mae"), unit="ug/m3", decimals=2))}</strong> ·
